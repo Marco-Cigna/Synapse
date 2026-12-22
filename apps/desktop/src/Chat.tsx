@@ -24,7 +24,15 @@ import {
   type Settings,
 } from "./state";
 import { Compacted, level, Ring } from "./ContextView";
-import { full, money, percent, short, tally, type Meter } from "./tokens";
+import {
+  cliTimings,
+  full,
+  money,
+  percent,
+  short,
+  tally,
+  type Meter,
+} from "./tokens";
 export function Mark() {
   return <img src="/mark.png" alt="" className="mark" />;
 }
@@ -91,7 +99,6 @@ type ChatProps = {
   runtimes: Init["runtimes"];
   settings: () => void;
 };
-/** Everything the provider reported about one reply, for the tooltip. */
 function details(m: Message) {
   const u = m.usage;
   return [
@@ -106,6 +113,26 @@ function details(m: Message) {
   ]
     .filter(Boolean)
     .join("\n");
+}
+function ReplyStats({ message: m }: { message: Message }) {
+  const label = [m.seconds + "s", m.usage && tally(m.usage)]
+    .filter(Boolean)
+    .join(" · ");
+  if (!m.cliTiming) return <small title={details(m)}>{label}</small>;
+  return (
+    <details className="replyStats">
+      <summary>{label}</summary>
+      <dl>
+        {cliTimings(m.cliTiming).map(({ name, elapsed }) => (
+          <Fragment key={name}>
+            <dt>{name}</dt>
+            <dd>{elapsed}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      <div>{details(m)}</div>
+    </details>
+  );
 }
 export function Chat(p: ChatProps) {
   const { thread, cfg, task } = p,
@@ -243,13 +270,7 @@ export function Chat(p: ChatProps) {
                                   })
                                 : ""}
                             </small>
-                            {m.seconds != null && (
-                              <small title={details(m)}>
-                                {[m.seconds + "s", m.usage && tally(m.usage)]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </small>
-                            )}
+                            {m.seconds != null && <ReplyStats message={m} />}
                           </div>
                         )}
                         {m.content &&

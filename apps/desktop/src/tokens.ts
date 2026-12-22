@@ -138,6 +138,19 @@ export const tally = (u: Usage) =>
     .filter(Boolean)
     .join(" · ");
 
+export function cliTimings(t: NonNullable<Message["cliTiming"]>) {
+  const rows: [string, number | undefined][] = [
+    ["Sign-in checked", t.signInMs],
+    ["CLI launched", t.launchedMs],
+    ["First CLI event", t.firstEventMs],
+    ["First reply text", t.firstTextMs],
+    ["Text received by desktop", t.receivedMs],
+  ];
+  return rows.flatMap(([name, ms]) =>
+    ms == null ? [] : [{ name, elapsed: full(ms) + " ms" }],
+  );
+}
+
 /** Slash commands handled by Synapse. Anything else is an ordinary message. */
 export function command(text: string) {
   const m = text.trim().match(/^\/(compact|context|usage)(?:\s+([^]*))?$/);

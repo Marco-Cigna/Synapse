@@ -72,7 +72,7 @@ def job_of(req):
 
 
 def generate(req, cfg, send):
-    began = time.monotonic()
+    began = time.perf_counter()
     # The runner fills stats as it goes, so a stopped or failed turn still counts.
     name, stats, extra = req.get("provider"), {}, {}
     try:
@@ -96,7 +96,7 @@ def generate(req, cfg, send):
         if status == "error":
             known = isinstance(e, (OSError, RuntimeError, ValueError, MemoryError))
             extra["message"] = str(e)[:500] if known else type(e).__name__
-    seconds = round(time.monotonic() - began, 2)
+    seconds = round(time.perf_counter() - began, 2)
     if "model" in stats:
         try:
             usage.record(
@@ -113,7 +113,7 @@ def generate(req, cfg, send):
             )
         except sqlite3.Error:
             extra["warning"] = "Token usage was not saved. Check free disk space."
-    keys = ("context", "first", "truncated", "dropped")
+    keys = ("context", "first", "cliTiming", "truncated", "dropped")
     send(
         status,
         loaded=runtime.loaded(),

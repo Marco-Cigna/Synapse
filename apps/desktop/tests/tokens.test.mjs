@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   ceiling,
   cliPrompt,
+  cliTimings,
   command,
   daily,
   estimate,
@@ -11,6 +12,19 @@ import {
   summarise,
   total,
 } from "../src/tokens.ts";
+
+test("CLI timings preserve zero and omit milestones a stopped turn never reached", () => {
+  assert.deepEqual(cliTimings({ signInMs: 0, launchedMs: 1200 }), [
+    { name: "Sign-in checked", elapsed: "0 ms" },
+    { name: "CLI launched", elapsed: "1,200 ms" },
+  ]);
+  assert.deepEqual(
+    cliTimings({ firstEventMs: 70, firstTextMs: 500, receivedMs: 508 }).map(
+      ({ elapsed }) => elapsed,
+    ),
+    ["70 ms", "500 ms", "508 ms"],
+  );
+});
 
 const turn = (q, a, extra) => [
   { role: "user", content: q },

@@ -383,6 +383,8 @@ function Desktop({ data }: { data: Init }) {
     go("Conversation");
     reason(false);
     run({ thread: tid, provider: id, phase: "Starting…" });
+    const started = performance.now();
+    let receivedMs: number | undefined;
     let answer = "",
       sized = false,
       frame = 0,
@@ -413,6 +415,8 @@ function Desktop({ data }: { data: Init }) {
             }));
           }
           if (e.kind === "text") {
+            if (external && receivedMs == null && e.data.text.trim())
+              receivedMs = Math.round(performance.now() - started);
             answer += e.data.text;
             if (!frame)
               frame = requestAnimationFrame(() => {
@@ -434,6 +438,7 @@ function Desktop({ data }: { data: Init }) {
         content: answer,
         seconds: result.seconds,
         first: result.first,
+        cliTiming: result.cliTiming && { ...result.cliTiming, receivedMs },
         usage: result.usage,
         context: external ? result.context : undefined,
         truncated: result.truncated,

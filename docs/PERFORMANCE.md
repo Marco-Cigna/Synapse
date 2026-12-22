@@ -42,6 +42,22 @@ Stopping a reply takes effect at the next token and keeps the model loaded. The 
 - The native release created and then reopened a local workspace. The SQLite file modification time stayed unchanged on restart. A second launch retained one app instance. No tracked children remained after exit.
 - A 12-second idle sample with the local model unloaded averaged 0.033% total CPU across the host, Python and WebView process tree. This short check does not establish the five-minute CPU, memory or write budgets.
 
+## Local CLI response times
+
+Expand the duration beside a new CLI reply to see how long each step took to reach. The times are cumulative. The duration in seconds covers the engine request, including cleanup.
+
+| Milestone | What Synapse measured |
+|---|---|
+| Sign-in checked | The CLI returned its account status |
+| CLI launched | Synapse prepared the temporary folder and started the process |
+| First CLI event | The engine read the first JSON event, which may be setup information |
+| First reply text | The engine received the first non-blank answer text. Codex may deliver a whole message at once |
+| Text received by desktop | The window received that text, before rendering |
+
+The first four times start when the engine begins the CLI request. The last starts when the window dispatches it. Stopped and failed requests show only the steps they reached. Older messages may have only a total duration.
+
+For an authorised comparison, keep the CLI version, model, prompt and history setting fixed. Record each run separately. Use a rendering trace to measure when text appears on screen.
+
 ## Still to measure
 
 Collect p50 and p95 for cold and warm Enter-to-first-visible-token, sustained decode at 1,024 tokens, key-to-paint with actual offload, plus peak RAM and VRAM. Compare a fixed coding set before favouring speed over answer accuracy. Warm launch stretch target is 800 ms.

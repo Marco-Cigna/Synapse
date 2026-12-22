@@ -55,6 +55,8 @@ Each request runs in an empty temporary folder. The CLI receives basic Windows v
 
 **Local CLI** means Synapse starts the command-line tool installed on your PC. Its provider processes the prompt remotely. **Send** and **Run task** pass the message or task brief directly to the enabled CLI without a confirmation dialog. To include earlier replies and compacted notes, select **Include earlier turns** below the draft for that message.
 
+Expand the duration beside a CLI reply to see [sign-in, startup and response times](PERFORMANCE.md#local-cli-response-times). Version detection runs only during **Check sign-in** in Settings.
+
 All three adapters have been tested with offline examples. [Live account checks](ROADMAP.md#next) are still pending.
 
 ### Using a subscription

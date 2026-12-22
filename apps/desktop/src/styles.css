@@ -560,10 +560,34 @@ button[aria-pressed="true"] {
 .author {
   flex-wrap: wrap;
 }
+.author:has(.replyStats[open]) {
+  align-items: baseline;
+}
 .author small:first-of-type {
   background: var(--raised);
   border-radius: 4px;
   padding: 1px 6px;
+}
+.replyStats {
+  color: var(--meta);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.replyStats summary {
+  padding: 2px 0;
+}
+.replyStats dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 3px 16px;
+  color: var(--fg);
+}
+.replyStats dd {
+  margin: 0;
+  text-align: right;
+}
+.replyStats div {
+  white-space: pre-line;
 }
 .rich {
   max-width: min(100%, 74ch);

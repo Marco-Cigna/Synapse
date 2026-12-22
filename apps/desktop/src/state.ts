@@ -71,6 +71,13 @@ export type Message = {
   truncated?: boolean;
   dropped?: number;
   first?: number;
+  cliTiming?: {
+    signInMs?: number;
+    launchedMs?: number;
+    firstEventMs?: number;
+    firstTextMs?: number;
+    receivedMs?: number;
+  };
   rev?: number;
   file?: string;
 };

@@ -1,7 +1,8 @@
 """Adapters for CLIs the user installed. No API credentials or shell interpolation."""
 
-import os, subprocess, threading, json, queue, time, tempfile
+import os, subprocess, json, time, tempfile
 from pathlib import Path
+from cli_transport import CliProcess
 from inference import cleanenv
 from profiles import DATA, MACHINE
 from usage import add, number
@@ -49,7 +50,7 @@ def binary(name):
     raise ValueError(f"{name} CLI missing. Check your installation.")
 
 
-def check(name):
+def check(name, *, include_version=True):
     try:
         exe = binary(name)
 
@@ -64,7 +65,11 @@ def check(name):
                 creationflags=NO_WINDOW,
             )
 
-        version = probe("--version").stdout.decode(errors="replace").strip()[:50]
+        version = (
+            probe("--version").stdout.decode(errors="replace").strip()[:50]
+            if include_version
+            else ""
+        )
         # Say which kind of sign-in will be used, because they are billed differently.
         how = ""
         if name == "codex":
@@ -243,7 +248,17 @@ def read_usage(name, e, stats):
 
 
 def run_cli(name, profile, prompt, cfg, stats, send, cancel):
-    if not check(name)["ready"]:
+    if cancel.is_set():
+        return
+    began = time.perf_counter()
+    timing = stats["cliTiming"] = {}
+
+    def mark(key):
+        timing[key] = round((time.perf_counter() - began) * 1000)
+
+    ready = check(name, include_version=False)["ready"]
+    mark("signInMs")
+    if not ready:
         raise ValueError("Sign-in required. Use your CLI account and recheck Settings.")
     if cancel.is_set():
         return
@@ -253,125 +268,37 @@ def run_cli(name, profile, prompt, cfg, stats, send, cancel):
             subprocess.run(
                 ["git", "init", "--quiet", tmp], check=True, creationflags=NO_WINDOW
             )
-        p = subprocess.Popen(
-            argv(name, tmp, profile.model),
-            cwd=tmp,
-            env=cleanenv(NETWORK),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=NO_WINDOW,
-            text=True,
-            encoding="utf8",
-            errors="replace",
-        )
-        lines = queue.Queue()
-
-        def collect():
-            try:
-                for line in p.stdout:
-                    lines.put(line)
-            finally:
-                lines.put(None)
-
-        def rpc(**fields):
-            p.stdin.write(json.dumps({"jsonrpc": "2.0", **fields}) + "\n")
-            p.stdin.flush()
-
-        try:
-            threading.Thread(target=collect, daemon=True).start()
-            acp = name == "antigravity"
-            if cancel.is_set():
-                return
-            if acp:
-                rpc(
-                    id=1,
-                    method="initialize",
-                    params={"protocolVersion": 1, "clientCapabilities": {}},
-                )
-            else:
-                p.stdin.write(prompt + "\n")
-                p.stdin.close()
+        command = argv(name, tmp, profile.model)
+        if cancel.is_set():
+            return
+        with CliProcess(command, tmp, cleanenv(NETWORK), cfg.firstToken) as process:
+            mark("launchedMs")
+            events = (
+                process.acp_turn(tmp, prompt, cancel)
+                if name == "antigravity"
+                else process.one_shot(prompt, cancel)
+            )
             started = False
-            until = time.monotonic() + cfg.firstToken
-            while not cancel.is_set():
-                if time.monotonic() > until:
-                    raise TimeoutError(
-                        "Provider timed out. Check quota, connection and login."
-                    )
-                try:
-                    l = lines.get(timeout=0.15)
-                except queue.Empty:
-                    continue
-                if l is None:
-                    if p.wait(3) or acp:
-                        raise ValueError(
-                            "CLI stopped unexpectedly. Check installed version and login."
-                        )
-                    break
-                try:
-                    e = json.loads(l)
-                except ValueError:
-                    continue
-                try:
-                    read_usage(name, e, stats)
-                except (AttributeError, TypeError):
-                    pass  # An unfamiliar usage report must not cost the reply.
-                if acp:
-                    if "method" in e and "id" in e:
-                        if e["method"] == "session/request_permission":
-                            rpc(
-                                id=e["id"], result={"outcome": {"outcome": "cancelled"}}
-                            )
-                        else:
-                            rpc(
-                                id=e["id"],
-                                error={"code": -32601, "message": "Unsupported"},
-                            )
-                        continue
-                    if e.get("error"):
-                        raise ValueError(
-                            "Antigravity rejected request. Verify ACP support."
-                        )
-                    if e.get("id") == 1:
-                        rpc(
-                            id=2,
-                            method="session/new",
-                            params={"cwd": tmp, "mcpServers": []},
-                        )
-                    elif e.get("id") == 2:
-                        rpc(
-                            id=3,
-                            method="session/prompt",
-                            params={
-                                "sessionId": e["result"]["sessionId"],
-                                "prompt": [{"type": "text", "text": prompt}],
-                            },
-                        )
-                    elif e.get("id") == 3:
-                        break
-                part = read_event(name, e, started)
-                if part:
-                    send("text", text=part)
-                    started = True
-                    until = time.monotonic() + cfg.stall
-            if not started and not cancel.is_set():
-                raise ValueError("No answer from CLI. Check sign-in and version.")
-        finally:
-            if stats.get("used"):
-                stats["context"] = {
-                    "used": stats["used"],
-                    "window": stats.get("window") or profile.window,
-                }
-            if p.poll() is None:
-                subprocess.run(
-                    ["taskkill", "/T", "/F", "/PID", str(p.pid)],
-                    capture_output=True,
-                    creationflags=NO_WINDOW,
-                    timeout=6,
-                )
-                if p.poll() is None:
-                    p.kill()
-                p.wait(3)
-            p.stdin.close()
-            p.stdout.close()
+            try:
+                for event in events:
+                    if "firstEventMs" not in timing:
+                        mark("firstEventMs")
+                    try:
+                        read_usage(name, event, stats)
+                    except (AttributeError, TypeError):
+                        pass
+                    part = read_event(name, event, started)
+                    if part:
+                        if "firstTextMs" not in timing and part.strip():
+                            mark("firstTextMs")
+                        send("text", text=part)
+                        started = True
+                        process.deadline = time.monotonic() + cfg.stall
+                if not started and not cancel.is_set():
+                    raise ValueError("No answer from CLI. Check sign-in and version.")
+            finally:
+                if stats.get("used"):
+                    stats["context"] = {
+                        "used": stats["used"],
+                        "window": stats.get("window") or profile.window,
+                    }
