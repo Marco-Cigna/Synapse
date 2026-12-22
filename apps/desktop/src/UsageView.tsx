@@ -17,7 +17,7 @@ import {
 
 const ranges = { Today: 1, "7 days": 7, "30 days": 30, "90 days": 90 };
 const order = ["local", ...Object.keys(providerNames)];
-const label = (id: string) => providerNames[id] || "Local";
+const label = (id: string) => providerNames[id] || "Local models";
 const count = (n: number | null) => (n == null ? "—" : full(n));
 const date = (day: string) =>
   new Date(day + "T00:00:00").toLocaleDateString([], {

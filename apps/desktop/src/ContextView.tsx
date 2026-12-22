@@ -54,7 +54,6 @@ export function Compacted({
   );
 }
 
-/** Compaction always runs on this PC, including for a cloud conversation. */
 export const compactor = (cfg: Settings, provider: string) =>
   [provider, cfg.default, ...Object.keys(cfg.models)].find(
     (id) => cfg.models[id]?.path,

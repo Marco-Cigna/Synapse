@@ -15,7 +15,7 @@ Engine (Python, LangChain, LangGraph)
 
 The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
 
-There is no automatic choice between models and no fallback to the cloud. The provider shown beside the message box handles the next message.
+The provider shown beside the message box handles the next message. Synapse never falls back to a CLI automatically.
 
 ## Settings
 
@@ -42,7 +42,7 @@ A model is any GGUF file on a local drive. The engine reads the file you choose 
 
 ## CLIs
 
-Turn on **Allow cloud providers**, then the CLI you want. Turning it off again disables all three. Sign in with the CLI itself in your own terminal. **Check sign-in** runs its status command and shows whether requests use a plan or API billing. It sends no prompt.
+Turn on **Allow local CLIs**, then enable the CLI you want. Turning off **Allow local CLIs** disables all three. Sign in with the CLI itself in your own terminal. **Check sign-in** runs its status command and shows whether requests use a plan or API billing. It sends no prompt.
 
 | | Codex | Claude Code | Antigravity |
 |---|---|---|---|
@@ -53,13 +53,13 @@ Synapse looks for each program on `PATH`, then in the usual per-user install fol
 
 Each request runs in an empty temporary folder. The CLI receives basic Windows variables plus proxy, certificate and CLI folder settings. API keys in environment variables are left out.
 
-The confirmation shows the exact text. Earlier turns are left out unless you include them. Permission lasts for one request by default, or for a conversation or project until you exit, save settings or revoke it from the model name at the top right.
+**Local CLI** means Synapse starts the command-line tool installed on your PC. Its provider processes the prompt remotely. **Send** and **Run task** pass the message or task brief directly to the enabled CLI without a confirmation dialog. To include earlier replies and compacted notes, select **Include earlier turns** below the draft for that message.
 
 All three adapters have been tested with offline examples. [Live account checks](ROADMAP.md#next) are still pending.
 
 ### Using a subscription
 
-You can sign in to a CLI with your own plan or with an API key. You do that in the CLI, and Synapse never reads the sign-in or its tokens. It starts the unmodified program and shows each request first. Position on 22 December 2026:
+You can sign in to a CLI with your own plan or with an API key. You do that in the CLI, and Synapse never reads the sign-in or its tokens. It starts the unmodified program. Position on 22 December 2026:
 
 | Provider | Position |
 |---|---|

@@ -1,9 +1,18 @@
 import { useRef, useEffect, useState, type ReactNode } from "react";
-import { Bot, Cloud, FolderOpen, Plus, Shield, Trash2, X } from "lucide-react";
+import {
+  Bot,
+  Terminal,
+  FolderOpen,
+  Plus,
+  Shield,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   request,
   uid,
   nameOf,
+  providerKind,
   type Project,
   type Settings,
   type Task,
@@ -58,7 +67,7 @@ export function Picker({
           value={id}
           disabled={!!cfg.cli[id] && (cfg.localOnly || !cfg.cli[id].enabled)}
         >
-          {nameOf(cfg, id)} · {cfg.cli[id] ? "Cloud" : "Local"}
+          {nameOf(cfg, id)} · {providerKind(!!cfg.cli[id])}
         </option>
       ))}
     </select>
@@ -138,10 +147,10 @@ export function Agents({
             </button>
           </div>
         </section>
-        <h2>Providers</h2>
+        <h2>Local CLIs</h2>
         {Object.keys(cfg.cli).map((k) => (
           <div className="between role" key={k}>
-            <Cloud />
+            <Terminal />
             {nameOf(cfg, k)}
             <small>{cfg.cli[k].enabled ? "Enabled" : "Disabled"}</small>
             <button onClick={settings}>Settings</button>

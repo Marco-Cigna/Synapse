@@ -6,7 +6,7 @@ import {
   ChevronRight,
   ChevronDown,
   ClipboardCheck,
-  Cloud,
+  Terminal,
   Ellipsis,
   Monitor,
   PanelLeft,
@@ -23,6 +23,7 @@ import {
 import {
   fresh,
   nameOf,
+  providerKind,
   native,
   request,
   uid,
@@ -44,14 +45,13 @@ import { Chat, Mark } from "./Chat";
 import { Tasks } from "./Tasks";
 import { ReviewView } from "./ReviewView";
 import {
+  cliPrompt,
   command,
   estimate,
   full,
   history,
   meter,
-  short,
   summarise,
-  transcript,
 } from "./tokens";
 
 function initial(data: Init) {
@@ -113,7 +113,6 @@ type Outgoing = {
   text: string;
   provider: string;
   task?: Task;
-  /** Include earlier turns in a cloud request. */
   share?: boolean;
 };
 type Page =
@@ -136,10 +135,6 @@ function Desktop({ data }: { data: Init }) {
     [think, reason] = useState(false),
     [active, run] = useState<Run>(),
     [partial, stream] = useState("");
-  // A grant maps a provider and scope to whether earlier turns go along.
-  const [proposal, propose] = useState<Outgoing>(),
-    [scope, allow] = useState("once"),
-    [grants, grant] = useState<Record<string, boolean>>({});
   const lock = useRef(false),
     saves = useRef(Promise.resolve());
   const thread = ws.threads.find((t) => t.id === ws.current)!,
@@ -161,7 +156,7 @@ function Desktop({ data }: { data: Init }) {
     here = active?.thread === thread.id,
     replying = here && !active.compact;
   const current = active?.provider || provider,
-    cloud = !!cfg.cli[current],
+    viaCli = !!cfg.cli[current],
     route = nameOf(cfg, current);
   const close = () => show("");
   function open(kind: string, text = "") {
@@ -284,7 +279,6 @@ function Desktop({ data }: { data: Init }) {
   }
   async function save(settings: Settings) {
     const r = await request("settings", { settings, rev });
-    grant({});
     configure(r.settings);
     version(r.rev);
     notify("Profile saved · revision " + r.rev);
@@ -331,33 +325,22 @@ function Desktop({ data }: { data: Init }) {
     const timer = setInterval(check, 12000);
     return () => clearInterval(timer);
   }, [busy, page, rev]);
-  async function send(o: Outgoing, confirmed = false) {
+  async function send(o: Outgoing) {
     if (lock.current || !o.text.trim()) return;
     const id = o.provider,
       external = !!cfg.cli[id],
       tid = o.thread.id;
-    if (external) {
-      if (cfg.localOnly || !cfg.cli[id].enabled) {
-        notify("Enable " + nameOf(cfg, id) + " in Settings before sending.");
-        return;
-      }
-      const granted =
-        grants[id + ":" + tid] ?? grants[id + ":" + o.thread.project];
-      if (!confirmed && granted == null) {
-        propose(o);
-        allow("once");
-        open("cloud");
-        return;
-      }
-      if (!confirmed) o = { ...o, share: granted };
+    if (external && (cfg.localOnly || !cfg.cli[id].enabled)) {
+      notify("Enable " + nameOf(cfg, id) + " in Settings before sending.");
+      return;
     }
     lock.current = true;
-    const past = history(o.thread),
-      shared = external && o.share && past.messages.length > 0;
+    const past = external ? undefined : history(o.thread);
+    const prompt = external ? cliPrompt(o.thread, o.text, o.share) : o.text;
     const user: Message = {
         role: "user",
         content: o.text,
-        shared: shared || undefined,
+        shared: prompt !== o.text || undefined,
       },
       bot: Message = {
         role: "assistant",
@@ -369,15 +352,10 @@ function Desktop({ data }: { data: Init }) {
         content: "",
         status: "Running",
       };
-    // A CLI starts fresh each time, so it receives one message with everything in it.
-    const outgoing = external
-      ? [
-          {
-            role: "user",
-            content: shared ? transcript(o.thread, o.text) : o.text,
-          },
-        ]
-      : [...past.messages, { role: "user", content: o.text }];
+    const outgoing = [
+      ...(past?.messages ?? []),
+      { role: "user", content: prompt },
+    ];
     const measured = (c: Context) => ({
       context: { ...c, provider: id, at: o.thread.messages.length + 2 },
     });
@@ -418,7 +396,6 @@ function Desktop({ data }: { data: Init }) {
           rev,
           thread: tid,
           reasoning: think,
-          consent: external ? id : undefined,
           messages: outgoing,
           notes: external ? undefined : o.thread.summary?.text,
         },
@@ -429,9 +406,10 @@ function Desktop({ data }: { data: Init }) {
             sized = true;
             threadEdit(tid, () => ({
               ...measured(e.data.context),
-              ...(e.data.notes && {
-                summary: summarise(o.thread, past.index, e.data, bot.by!),
-              }),
+              ...(past &&
+                e.data.notes && {
+                  summary: summarise(o.thread, past.index, e.data, bot.by!),
+                }),
             }));
           }
           if (e.kind === "text") {
@@ -530,9 +508,9 @@ function Desktop({ data }: { data: Init }) {
       run(undefined);
     }
   }
-  function submit(text: string) {
+  function submit(text: string, share = false) {
     const c = command(text);
-    if (!c) return send({ text, thread, provider });
+    if (!c) return send({ text, thread, provider, share });
     write("");
     if (c.name === "compact") compact(c.rest);
     else if (c.name === "usage") go("Usage");
@@ -609,7 +587,7 @@ function Desktop({ data }: { data: Init }) {
     [thread, cfg, provider, draft],
   );
   // Count the reply while it streams. The engine sends exact figures at the end.
-  const written = replying && gauge && !cloud ? estimate(partial) : 0,
+  const written = replying && gauge && !viaCli ? estimate(partial) : 0,
     live = gauge && {
       ...gauge,
       used: gauge.used + written,
@@ -635,12 +613,6 @@ function Desktop({ data }: { data: Init }) {
       {shortcut && <kbd>{shortcut}</kbd>}
     </button>
   );
-
-  const preview = proposal
-    ? proposal.share
-      ? transcript(proposal.thread, proposal.text)
-      : proposal.text
-    : "";
 
   return (
     <div className={"shell " + (rail ? "rail" : "")}>
@@ -748,11 +720,11 @@ function Desktop({ data }: { data: Init }) {
           </span>
           {!native && <small className="preview">Preview</small>}
           <button
-            className={"route " + (cloud ? "amber" : "")}
+            className={"route " + (viaCli ? "amber" : "")}
             onClick={() => open("runtime")}
           >
-            {cloud ? (
-              <Cloud />
+            {viaCli ? (
+              <Terminal />
             ) : (
               <i
                 className={
@@ -760,14 +732,13 @@ function Desktop({ data }: { data: Init }) {
                 }
               />
             )}
-            {route} ·{" "}
-            {cloud
-              ? "Cloud"
-              : active
-                ? "Local · running"
+            {route} · {providerKind(viaCli)}
+            {!viaCli &&
+              (active
+                ? " · running"
                 : loaded === route
-                  ? "Local · ready"
-                  : "Local · unloaded"}
+                  ? " · ready"
+                  : " · unloaded")}
           </button>
         </header>
         {saveError && (
@@ -877,8 +848,8 @@ function Desktop({ data }: { data: Init }) {
       {modal === "runtime" && (
         <Dialog title="Runtime" close={close}>
           <p className="line">
-            {cloud ? <Cloud /> : <Monitor />}
-            {route} · {cloud ? "Cloud" : "Local"} · {active?.phase || "Idle"}
+            {viaCli ? <Terminal /> : <Monitor />}
+            {route} · {providerKind(viaCli)} · {active?.phase || "Idle"}
           </p>
           <p className="muted">
             {loaded ? "Loaded on this PC · " + loaded : "No local model loaded"}
@@ -903,82 +874,6 @@ function Desktop({ data }: { data: Init }) {
             >
               <Unplug />
               Unload
-            </button>
-          </div>
-          <p className="muted">Cloud permissions expire when Synapse closes.</p>
-          <button
-            className="soft"
-            disabled={!Object.keys(grants).length}
-            onClick={() => {
-              grant({});
-              close();
-            }}
-          >
-            Revoke permissions ({Object.keys(grants).length})
-          </button>
-        </Dialog>
-      )}
-      {modal === "cloud" && proposal && (
-        <Dialog
-          title={"Send to " + nameOf(cfg, proposal.provider) + "?"}
-          close={close}
-        >
-          <p className="line amber">
-            <Cloud />
-            Cloud · {cfg.cli[proposal.provider].model || "CLI account default"}
-          </p>
-          <p>
-            Synapse passes this text to the installed CLI. Your provider may
-            retain data and charge for usage. The CLI may read additional data
-            under its own permissions.
-          </p>
-          {!!history(proposal.thread).messages.length && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={!!proposal.share}
-                onChange={(e) =>
-                  propose({ ...proposal, share: e.target.checked })
-                }
-              />
-              Include earlier turns of this conversation
-            </label>
-          )}
-          <pre>{preview}</pre>
-          <small>About {short(estimate(preview))} tokens</small>
-          <label>
-            Permission for this provider
-            <select value={scope} onChange={(e) => allow(e.target.value)}>
-              <option value="once">This request only</option>
-              <option value="thread">This conversation until exit</option>
-              <option value="project">This project until exit</option>
-            </select>
-          </label>
-          {scope !== "once" && (
-            <p className="amber">
-              Further sends in this scope skip this preview
-              {proposal.share ? " and include earlier turns" : ""}. Revoke
-              permission in Runtime.
-            </p>
-          )}
-          <div className="end">
-            <button onClick={close}>Cancel</button>
-            <button
-              className="primary"
-              onClick={() => {
-                if (scope !== "once")
-                  grant({
-                    ...grants,
-                    [proposal.provider +
-                    ":" +
-                    (scope === "thread"
-                      ? proposal.thread.id
-                      : proposal.thread.project)]: !!proposal.share,
-                  });
-                send(proposal, true);
-              }}
-            >
-              Allow and send
             </button>
           </div>
         </Dialog>

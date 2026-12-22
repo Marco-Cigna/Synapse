@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ceiling,
+  cliPrompt,
   command,
   daily,
   estimate,
@@ -9,7 +10,6 @@ import {
   meter,
   summarise,
   total,
-  transcript,
 } from "../src/tokens.ts";
 
 const turn = (q, a, extra) => [
@@ -115,15 +115,25 @@ test("a CLI meter shows its last report or nothing", () => {
   assert.equal(meter({ messages }, cfg, "codex", "draft").share, 0.25);
 });
 
-test("earlier turns are added to a cloud prompt only when there are some", () => {
-  assert.equal(transcript({ messages: [] }, "hi"), "hi");
-  const text = transcript(
-    { messages: turn("a", "b"), summary: { text: "n", upto: 0 } },
-    "hi",
-  );
+test("local CLI prompts omit earlier turns and notes unless selected for this send", () => {
+  const thread = { messages: turn("a", "b"), summary: { text: "n", upto: 0 } };
+  assert.equal(cliPrompt({ messages: [] }, "hi", true), "hi");
+  assert.equal(cliPrompt(thread, "hi"), "hi");
+  const text = cliPrompt(thread, "hi", true);
   assert.match(
     text,
     /Notes: n\n\nUser: a\n\nAssistant: b\n\nCurrent message:\n\nhi$/,
+  );
+  assert.equal(cliPrompt(thread, "next"), "next");
+  assert.equal(cliPrompt(thread, "next", false), "next");
+});
+
+test("a CLI can include notes even when every earlier turn was compacted", () => {
+  const thread = { messages: turn("a", "b"), summary: { text: "n", upto: 2 } };
+  assert.equal(cliPrompt(thread, "hi"), "hi");
+  assert.equal(
+    cliPrompt(thread, "hi", true),
+    "Earlier in this conversation:\n\nNotes: n\n\nCurrent message:\n\nhi",
   );
 });
 

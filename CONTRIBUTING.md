@@ -85,7 +85,7 @@ It uses `.venv` at the top of the repository and the same data folder as an inst
 ## Rules
 
 - **Nothing personal.** No real names, paths, projects, conversations or account details in code, tests, screenshots or sample data. Folders for one PC belong in `synapse.local.json`.
-- **Local stays local.** A local request must not reach the network. Anything sent to a provider is shown to the user first.
+- **Respect the selected provider.** Local model requests stay on the PC. CLIs must be enabled explicitly. Send only the current prompt unless the user includes earlier turns for that message.
 - **Say what is known.** Show an estimate as an estimate. Leave a count blank if the provider did not report it.
 - **Works on other PCs.** Defaults must not assume a graphics card, a drive letter or an installed CLI.
 - Python is formatted with `ruff format`, TypeScript and CSS with Prettier, Rust with `rustfmt`.

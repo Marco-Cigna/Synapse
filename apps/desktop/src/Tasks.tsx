@@ -10,11 +10,17 @@ import {
   Plus,
   XCircle,
   GitPullRequest,
-  Cloud,
+  Terminal,
   Monitor,
   MessageSquare,
 } from "lucide-react";
-import { statuses, nameOf, type Task, type Settings } from "./state";
+import {
+  statuses,
+  nameOf,
+  providerKind,
+  type Task,
+  type Settings,
+} from "./state";
 export function Status({ s }: { s: string }) {
   const Icon =
     s === "Queued"
@@ -154,7 +160,7 @@ export function Tasks({
                         !!cfg.cli[x] && (cfg.localOnly || !cfg.cli[x].enabled)
                       }
                     >
-                      {nameOf(cfg, x)} · {cfg.cli[x] ? "Cloud" : "Local"}
+                      {nameOf(cfg, x)} · {providerKind(!!cfg.cli[x])}
                     </option>
                   ),
                 )}
@@ -162,7 +168,7 @@ export function Tasks({
             </label>
             <h3>Run history</h3>
             <p className="line muted">
-              {cfg.cli[task.assignee] ? <Cloud /> : <Monitor />}
+              {cfg.cli[task.assignee] ? <Terminal /> : <Monitor />}
               {nameOf(cfg, task.assignee)} · {task.status}
             </p>
             {task.review && (

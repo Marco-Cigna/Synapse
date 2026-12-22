@@ -82,20 +82,14 @@ def generate(req, cfg, send):
             runtime.generate(cfg.models[name], cfg, job, stats, send, stop)
         elif job["manual"]:
             raise ValueError("Compacting needs a local model.")
-        elif (
-            name in cfg.cli
-            and cfg.cli[name].enabled
-            and not cfg.localOnly
-            and req.get("consent") == name
-        ):
-            # A stateless external turn only sees the previewed message.
+        elif name in cfg.cli and cfg.cli[name].enabled and not cfg.localOnly:
             if len(job["messages"]) != 1:
-                raise ValueError("Preview the outgoing prompt before sharing")
+                raise ValueError("A CLI request requires a single prompt")
             send("phase", label="Waiting for " + name)
             prompt = job["messages"][0]["content"]
             agents.run_cli(name, cfg.cli[name], prompt, cfg, stats, send, stop)
         else:
-            raise ValueError("Provider not enabled or awaiting consent")
+            raise ValueError("Provider not enabled")
         status = "stopped" if stop.is_set() else "done"
     except Exception as e:
         status = "stopped" if stop.is_set() else "error"

@@ -270,7 +270,6 @@ class LedgerTests(unittest.TestCase):
             cli.enabled = True
         req = dict(
             provider=name,
-            consent=name,
             thread="t1",
             messages=[{"role": "user", "content": "hi"}],
             **req,

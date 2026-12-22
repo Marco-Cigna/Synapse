@@ -79,7 +79,7 @@ Input always includes cached tokens. A count that a provider does not report is 
 - Cost is an estimate made by the CLI. Your bill comes from the provider.
 - The CLI figures were checked against each provider's published format using recorded examples. They have not yet been compared with a live account.
 
-A CLI request starts a new session each time. To carry a conversation over, tick **Include earlier turns** in the confirmation and check the full text before you send it. Compacting first makes that text shorter.
+A CLI request starts a new session each time. To carry a conversation over, select **Include earlier turns** below your draft. This sends earlier exchanges and any compacted notes with that message only. The option resets after sending or switching providers.
 
 ## What is stored
 

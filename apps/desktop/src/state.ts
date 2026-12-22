@@ -62,7 +62,6 @@ export type Message = {
   by?: string;
   provider?: string;
   cloud?: boolean;
-  /** Earlier turns went to the cloud provider with this message. */
   shared?: boolean;
   status?: string;
   time?: number;
@@ -135,6 +134,8 @@ export const providerNames: Record<string, string> = {
   claude: "Claude Code",
   antigravity: "Antigravity",
 };
+export const providerKind = (viaCli: boolean) =>
+  viaCli ? "Local CLI" : "Local model";
 export const nameOf = (cfg: Settings, id: string) =>
   providerNames[id] || cfg.models[id]?.label || "Choose model";
 export const statuses = [

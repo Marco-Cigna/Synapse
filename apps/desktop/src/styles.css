@@ -847,9 +847,12 @@ dialog .link {
 dialog .end small {
   margin-right: auto;
 }
-dialog label.check {
-  flex-direction: row;
-  align-items: center;
+.composer .include-history {
+  width: fit-content;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--meta);
+  cursor: pointer;
 }
 .ranges {
   display: flex;

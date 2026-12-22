@@ -8,6 +8,8 @@ When implementing from a selected generated mock, treat that image as the source
 
 Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts/prepare-sites-build.mjs`, and `tests/sites-worker.test.mjs` intact so the same local prototype can be handed to Sites. Before a Sites handoff, run `npm run build` and `npm run test:sites`; the build must leave `dist/client/index.html`, `dist/server/index.js`, and `dist/.openai/hosting.json`.
 
-Synapse uses [the running conversation view](../../docs/screens/conversation.png) as the visual reference. Keep one collapsible navigation shell across screens, use the mint accent sparingly and always distinguish local from cloud execution.
+Synapse uses [the running conversation view](../../docs/screens/conversation.png) as the visual reference. Keep one collapsible navigation shell across screens and use the mint accent sparingly.
+
+Label installed tools **Local CLI** and on-device inference **Local model**. Use a terminal icon for CLIs. Explain provider processing in Settings. Once enabled, a CLI receives messages directly without a send confirmation. Keep earlier turns opt-in per message and preserve separate approvals for tests and patches.
 
 This repository is meant to be public. Keep personal names, paths, projects and accounts out of code, sample data, tests and screenshots. Folders for one PC belong in `synapse.local.json`, which Git ignores.

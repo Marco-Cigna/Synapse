@@ -78,7 +78,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.cfg.models["local"].path, "")
         self.assertEqual(profiles.Local(label="Big", threads=64).threads, 64)
 
-    def test_no_implicit_cloud(self):
+    def test_cli_requires_enabled_profile_and_one_prompt(self):
         events = []
 
         def send(e, **kwargs):
@@ -89,16 +89,30 @@ class EngineTests(unittest.TestCase):
                 req = dict(
                     provider=key, messages=[{"role": "user", "content": "offline test"}]
                 )
-                worker.generate(dict(req, consent=key), self.cfg, send)
+                worker.generate(req, self.cfg, send)
+                cfg = self.cfg.model_copy(deep=True)
+                cfg.localOnly = False
+                worker.generate(req, cfg, send)
+                cfg.cli[key].enabled = True
+                worker.generate(dict(req, messages=req["messages"] * 2), cfg, send)
+                cfg.localOnly = True
+                worker.generate(req, cfg, send)
+            cli.assert_not_called()
+            self.assertEqual(events, ["phase", "error"] * 4 * len(self.cfg.cli))
+
+    def test_enabled_cli_sends_directly(self):
+        for key in self.cfg.cli:
+            with self.subTest(provider=key), patch.object(agents, "run_cli") as cli:
                 cfg = self.cfg.model_copy(deep=True)
                 cfg.localOnly = False
                 cfg.cli[key].enabled = True
-                worker.generate(req, cfg, send)
-                worker.generate(
-                    dict(req, consent=key, messages=req["messages"] * 2), cfg, send
-                )
-            cli.assert_not_called()
-            self.assertEqual(events, ["phase", "error"] * 9)
+                req = dict(provider=key, messages=[{"role": "user", "content": "hi"}])
+                events = []
+                worker.generate(req, cfg, lambda kind, **data: events.append(kind))
+                cli.assert_called_once()
+                self.assertEqual(cli.call_args.args[:3], (key, cfg.cli[key], "hi"))
+                self.assertEqual(events[-1], "done")
+                self.assertNotIn("error", events)
 
     def test_protocols(self):
         self.assertEqual(

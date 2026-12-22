@@ -12,11 +12,11 @@ import {
   RefreshCw,
   Pencil,
   ListPlus,
-  Cloud,
   GitPullRequest,
 } from "lucide-react";
 import {
   nameOf,
+  providerKind,
   type Init,
   type Message,
   type Thread,
@@ -74,7 +74,7 @@ type ChatProps = {
   change: (s: string) => void;
   draft: string;
   edit: (s: string) => void;
-  send: (s: string) => void;
+  send: (s: string, share?: boolean) => void;
   loading: boolean;
   compacting: boolean;
   phase: string;
@@ -110,7 +110,17 @@ function details(m: Message) {
 export function Chat(p: ChatProps) {
   const { thread, cfg, task } = p,
     model = cfg.models[p.provider],
-    cloud = !model;
+    viaCli = !!cfg.cli[p.provider];
+  const [includeHistory, setIncludeHistory] = useState(false);
+  const canInclude =
+    viaCli &&
+    (!!thread.summary ||
+      thread.messages.some((m) => m.role === "assistant" && m.content));
+  function sendDraft() {
+    sticky.current = true;
+    p.send(p.draft, canInclude && includeHistory);
+    setIncludeHistory(false);
+  }
   const [count, more] = useState(50),
     bottom = useRef<HTMLDivElement>(null),
     sticky = useRef(true),
@@ -129,7 +139,7 @@ export function Chat(p: ChatProps) {
         Math.min(160, input.current.scrollHeight) + "px";
     }
   }, [p.draft]);
-  const tone = p.meter && level(p.meter, cfg.autoCompact || cloud),
+  const tone = p.meter && level(p.meter, cfg.autoCompact || viaCli),
     runtime = model && p.runtimes[model.runtime],
     unready = model && (!model.path || !runtime?.ready);
   return (
@@ -166,7 +176,7 @@ export function Chat(p: ChatProps) {
               <Mark />
               <h1>What are we working on?</h1>
               <p className="muted">
-                {cloud
+                {viaCli
                   ? "The next message goes to " + nameOf(cfg, p.provider) + "."
                   : "Local messages stay on this PC. The model loads on first send."}
               </p>
@@ -224,7 +234,7 @@ export function Chat(p: ChatProps) {
                         {!user && (
                           <div className="author">
                             <strong>{m.by}</strong>
-                            <small>{m.cloud ? "Cloud" : "Local"}</small>
+                            <small>{providerKind(!!m.cloud)}</small>
                             <small>
                               {m.time
                                 ? new Date(m.time).toLocaleTimeString([], {
@@ -418,10 +428,7 @@ export function Chat(p: ChatProps) {
                   !e.nativeEvent.isComposing
                 ) {
                   e.preventDefault();
-                  if (!p.busy && p.draft.trim()) {
-                    sticky.current = true;
-                    p.send(p.draft);
-                  }
+                  if (!p.busy && p.draft.trim()) sendDraft();
                 }
                 if (e.key === "ArrowUp" && !p.draft) {
                   e.preventDefault();
@@ -432,6 +439,18 @@ export function Chat(p: ChatProps) {
                 }
               }}
             />
+            {canInclude && (
+              <label className="line include-history">
+                <input
+                  type="checkbox"
+                  checked={includeHistory}
+                  disabled={p.busy}
+                  onChange={(e) => setIncludeHistory(e.target.checked)}
+                />
+                Include earlier turns{thread.summary ? " and notes" : ""} with
+                this message
+              </label>
+            )}
             <div className="between">
               <div className="line">
                 <button
@@ -445,7 +464,10 @@ export function Chat(p: ChatProps) {
                   aria-label="Model for next message"
                   id="picker"
                   value={p.provider}
-                  onChange={(e) => p.change(e.target.value)}
+                  onChange={(e) => {
+                    setIncludeHistory(false);
+                    p.change(e.target.value);
+                  }}
                 >
                   {[...Object.keys(cfg.models), ...Object.keys(cfg.cli)].map(
                     (k) => (
@@ -456,8 +478,7 @@ export function Chat(p: ChatProps) {
                           !!cfg.cli[k] && (cfg.localOnly || !cfg.cli[k].enabled)
                         }
                       >
-                        {nameOf(cfg, k)}
-                        {cfg.cli[k] ? " · Cloud" : ""}
+                        {nameOf(cfg, k)} · {providerKind(!!cfg.cli[k])}
                       </option>
                     ),
                   )}
@@ -474,12 +495,7 @@ export function Chat(p: ChatProps) {
                 )}
               </div>
               <div className="line">
-                {cloud && (
-                  <small className="amber">
-                    <Cloud /> Cloud
-                  </small>
-                )}
-                {(p.meter || cloud) && (
+                {(p.meter || viaCli) && (
                   <button
                     className={"counter " + tone}
                     title={
@@ -516,10 +532,7 @@ export function Chat(p: ChatProps) {
                     title="Send message"
                     className="primary icon"
                     disabled={!p.draft.trim()}
-                    onClick={() => {
-                      sticky.current = true;
-                      p.send(p.draft);
-                    }}
+                    onClick={sendDraft}
                   >
                     <ArrowUp />
                   </button>

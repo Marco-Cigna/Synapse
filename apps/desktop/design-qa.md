@@ -5,9 +5,9 @@
 
 | View | Size in CSS pixels | State |
 |---|---|---|
-| [Conversation](../../docs/screens/conversation.png) | 1320 × 848 | Reply from a CLI, tagged Cloud, with its token counts and a patch ready for review. The next message goes to a local model. |
+| [Conversation](../../docs/screens/conversation.png) | 1320 × 848 | Reply tagged Local CLI, with its token counts and a patch ready for review. The next message goes to a local model. |
 | [Context](../../docs/screens/context.png) | 1320 × 848 | Compacted conversation. Window in use, its parts and the notes. |
-| [Usage](../../docs/screens/usage.png) | 1320 × 848 | 30 days, three providers, one day selected |
+| [Usage](../../docs/screens/usage.png) | 1320 × 848 | 30 days, local models and two CLI providers |
 | [Tasks](../../docs/screens/tasks.png) | 1320 × 848 | Six tasks in four groups, one selected |
 | [Review](../../docs/screens/review.png) | 1320 × 848 | One file, seven additions, one removal. Approval is unavailable in the preview. |
 | [Settings](../../docs/screens/settings.png) | 1320 × 848 | Two local models and three CLIs. The save bar stays visible. |
@@ -17,7 +17,8 @@
 
 ## Checked
 
-- Also viewed: first run without a model, a missing llama.cpp folder, compaction in progress, notes open, a stopped reply, the cloud confirmation with and without earlier turns, plan limits, and Usage and Context at 560 px wide.
+- Also viewed the first run without a model, a missing llama.cpp folder, compaction in progress, notes open, a stopped reply, plan limits, and Usage and Context at 560 px wide.
+- The production interface with a simulated engine sent CLI messages directly using Enter and the send button. Including earlier turns applied to one message and reset when switching providers.
 - No horizontal page scrolling at 1320, 760 or 560 px.
 - The daily chart works with the mouse and the arrow keys, and has a table with the same figures.
 - Chart colours pass checks for contrast on the panel colour and for separation with common colour blindness.

@@ -6,6 +6,7 @@ import {
   nameOf,
   native,
   providerNames,
+  providerKind,
   type Init,
   type Profile,
   type Settings,
@@ -154,7 +155,7 @@ export function SettingsView({
             (k) => (
               <button key={k} aria-pressed={id === k} onClick={() => setId(k)}>
                 {nameOf(draft, k)}
-                <small>{draft.cli[k] ? "CLI" : "Local"}</small>
+                <small>{providerKind(!!draft.cli[k])}</small>
               </button>
             ),
           )}
@@ -247,13 +248,13 @@ export function SettingsView({
           <>
             <h2>{providerNames[id]} CLI</h2>
             <p className="muted">
-              Uses your installed CLI account. Synapse passes the approved
-              prompt to the CLI. Provider tools and account settings can affect
-              what data leaves this PC. Usage may incur charges.
+              The CLI runs on this PC and sends prompts to your provider for
+              processing. Messages and tasks go directly to the selected CLI.
+              Your provider may retain data or charge for usage.
             </p>
             <section>
               <label>
-                Allow cloud providers
+                Allow local CLIs
                 <input
                   type="checkbox"
                   checked={!draft.localOnly}

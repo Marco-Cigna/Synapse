@@ -53,8 +53,8 @@ export function summarise(
   };
 }
 
-/** Earlier turns as plain text, for a provider that starts every request fresh. */
-export function transcript(t: Thread, text: string) {
+export function cliPrompt(t: Thread, text: string, includeHistory = false) {
+  if (!includeHistory) return text;
   const parts = history(t).messages.map(
     (m) => (m.role === "user" ? "User: " : "Assistant: ") + m.content,
   );
