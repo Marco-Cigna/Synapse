@@ -1,6 +1,43 @@
 # Contributing
 
-Issues and pull requests are welcome. For anything larger than a fix, open an issue first so the approach can be agreed.
+You can help by reproducing a bug, improving the docs or submitting a change. [Browse good first issues](https://github.com/Marco-Cigna/Synapse/contribute) for small tasks with a clear outcome.
+
+## Choose a task
+
+- **Security problem?** [Report it privately](SECURITY.md#report-a-problem). Keep details and fixes out of public issues and pull requests until coordinated with the maintainer.
+- **Bug, feature or documentation gap?** [Search existing issues](https://github.com/Marco-Cigna/Synapse/issues?q=is%3Aissue), then [choose a report form](https://github.com/Marco-Cigna/Synapse/issues/new/choose). Give a reproducible example using sample data.
+- **Small fix?** Open a pull request directly. For a larger change, check the [roadmap](docs/ROADMAP.md) and agree on the scope in an issue first. If someone is already working on it, coordinate there.
+
+New reports start with `needs triage`. The maintainer checks for duplicates, requests missing details with `needs information` and removes the triage label once the next step is clear. `help wanted` means contributions are welcome. `good first issue` marks a small task with enough guidance to get started.
+
+## Open a pull request
+
+1. [Fork Synapse](https://github.com/Marco-Cigna/Synapse/fork) and clone your fork. Replace `YOUR-USERNAME` below with your GitHub username.
+
+   ```powershell
+   git clone https://github.com/YOUR-USERNAME/Synapse.git
+   cd Synapse
+   git remote add upstream https://github.com/Marco-Cigna/Synapse.git
+   git fetch upstream
+   git switch --no-track -c fix/context-meter upstream/main
+   ```
+
+2. Use a branch name that describes your change in place of `fix/context-meter`. For a documentation edit, preview the Markdown and check links. For code, [set up the project](#set-up) and run the relevant checks. Include a regression test for a bug where possible.
+3. Review what will be published, then commit and push to your fork.
+
+   ```powershell
+   git status --short
+   git add -p
+   # Stage any new files individually with git add followed by the file path.
+   git diff --cached
+   git commit -m "Explain the change in a short sentence"
+   git push -u origin HEAD
+   ```
+
+4. Open a pull request from your branch into `Marco-Cigna/Synapse:main`. Link the issue if there is one, explain how to verify the result and list the checks you ran. Use a draft for early feedback.
+5. When ready for review, GitHub requests the maintainer's review. Respond to feedback by pushing to the same branch. Keep discussions respectful and focus on the change.
+
+The maintainer reviews contributions and decides what to merge. First-time contributors may need the maintainer to start the workflow. Before merging, the branch must be up to date with `main`, the `windows` check must pass and review conversations must be resolved. To catch up, run `git fetch upstream`, `git merge upstream/main` and `git push` on your branch.
 
 ## Set up
 
@@ -10,15 +47,20 @@ Install the tools listed in the [README](README.md#install), then:
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install --require-hashes --only-binary :all: -r engine\requirements.txt
 .venv\Scripts\python -m unittest discover -s engine
+.venv\Scripts\python tools\schemas.py
+git diff -- docs/profiles
 
 cd apps\desktop
 npm ci
 npm run check
 npm run build
 npm test
+rustfmt --check --edition 2021 src-tauri/src/main.rs
+cargo check --locked --manifest-path src-tauri/Cargo.toml
+cd ..\..
 ```
 
-The tests need no model, graphics card or account. They never contact a provider.
+The tests need no model, graphics card or account. They never contact a provider. If you changed a schema, review and commit the regenerated files. The [Windows workflow](.github/workflows/checks.yml) checks that they match the code.
 
 To run the desktop window from the source tree, build the interface and start a debug build:
 

@@ -1,0 +1,23 @@
+name: Documentation feedback
+description: Report a confusing step, missing explanation or outdated example.
+labels: ["documentation", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Small corrections can go straight to a pull request. Use sample data in public reports.
+        [Report security vulnerabilities privately](https://github.com/Marco-Cigna/Synapse/security/advisories/new).
+  - type: input
+    id: page
+    attributes:
+      label: Which page or section?
+      placeholder: README, First chat
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What was missing or hard to follow?
+      description: Include the step that blocked you and any suggested wording.
+    validations:
+      required: true

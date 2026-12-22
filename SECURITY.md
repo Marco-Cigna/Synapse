@@ -2,7 +2,7 @@
 
 ## Report a problem
 
-Use **Report a vulnerability** on the repository's Security tab. Please do not open a public issue for something that could put users at risk. Only the latest version is supported.
+[Report a vulnerability privately](https://github.com/Marco-Cigna/Synapse/security/advisories/new) through GitHub. Include the affected version, impact and steps to reproduce with sample data. Keep sensitive details out of public issues and pull requests. Only the latest version is supported.
 
 ## What Synapse protects
 

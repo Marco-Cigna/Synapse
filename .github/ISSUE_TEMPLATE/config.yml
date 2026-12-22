@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/Marco-Cigna/Synapse/security/advisories/new
+    about: Send sensitive details to the maintainer in a private report.
+  - name: Find a first contribution
+    url: https://github.com/Marco-Cigna/Synapse/contribute
+    about: Browse small tasks selected for newcomers.
