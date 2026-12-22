@@ -1,0 +1,48 @@
+name: Bug report
+description: Show how to reproduce a problem in Synapse.
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [existing issues](https://github.com/Marco-Cigna/Synapse/issues?q=is%3Aissue) first.
+        This report is public. Use sample data and remove names, paths, account details, keys and private messages.
+        [Report security vulnerabilities privately](https://github.com/Marco-Cigna/Synapse/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Synapse version or commit
+      description: For a source build, run `git rev-parse --short HEAD` in your checkout. Enter “unknown” if unsure.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include Windows version and installation method. For model issues, include the model, GPU and runtime or CLI version.
+      placeholder: Windows 11, source build, Qwen3 4B, RTX 3060, Vulkan
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a new conversation.
+        2. Type /context.
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Include the exact error if safe to share and say how often it happens.
+    validations:
+      required: true

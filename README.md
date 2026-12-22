@@ -63,6 +63,10 @@ Run the install command again to update. Close Synapse first. The previous progr
 
 To use other folders, copy [machine.example.json](docs/profiles/machine.example.json) to `synapse.local.json`, keep the lines you need and run the installer again. Git ignores that file.
 
+## Contribute
+
+[Report a bug or suggest a feature](https://github.com/Marco-Cigna/Synapse/issues/new/choose), [find a first issue](https://github.com/Marco-Cigna/Synapse/contribute) or [open a pull request](CONTRIBUTING.md#open-a-pull-request). For security concerns, [send a private report](SECURITY.md#report-a-problem).
+
 ## Develop
 
 ```powershell
