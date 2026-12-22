@@ -1,0 +1,23 @@
+# Security
+
+## Report a problem
+
+Use **Report a vulnerability** on the repository's Security tab. Please do not open a public issue for something that could put users at risk. Only the latest version is supported.
+
+## What Synapse protects
+
+- The interface talks to the engine through a private pipe. Nothing listens on the network except the llama.cpp server, which accepts connections from this PC only, on a random port with a new key each time it starts.
+- Messages, model output and patches are shown as text. HTML in them does not run.
+- CLIs are off by default. Each request shows its full text and needs approval, unless you allow a conversation or project until exit.
+- A CLI runs in an empty temporary folder with a reduced environment. API keys in environment variables are not passed on. Synapse stores no keys or passwords.
+- Patches are applied in a separate Git worktree. Your checked-out branch is not changed and nothing is pushed.
+- The installer verifies checksums for Python packages and for the llama.cpp download.
+
+## What it does not protect
+
+- **Project tests are not sandboxed.** They run with your Windows permissions. A worktree separates files, not access.
+- **Git settings of a project can run programs,** for example content filters. Synapse turns off hooks, but only open repositories you trust.
+- **Stored data is not encrypted.** Anyone who can read your Windows profile can read your conversations.
+- **CLIs follow their own rules** for tools, storage and data retention.
+- **Model files are parsed by native code.** Download them from sources you trust.
+- **Approval is a safety step for the user, not a barrier.** Another program running as you could start the engine itself or change its files.

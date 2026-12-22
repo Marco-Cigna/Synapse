@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "default": "local",
+  "models": {
+    "local": {
+      "label": "Local model",
+      "path": "C:\\Models\\model.gguf",
+      "runtime": "vulkan",
+      "layers": -1,
+      "threads": 0,
+      "batchThreads": 0,
+      "context": 8192,
+      "output": 1024,
+      "temperature": 0.3,
+      "topP": 0.95,
+      "minP": 0.05,
+      "seed": -1,
+      "cacheMiB": 256,
+      "flash": "auto",
+      "kv": "f16"
+    }
+  },
+  "cli": {
+    "codex": {
+      "enabled": false,
+      "model": "",
+      "window": 0
+    },
+    "claude": {
+      "enabled": false,
+      "model": "",
+      "window": 0
+    },
+    "antigravity": {
+      "enabled": false,
+      "model": "",
+      "window": 0
+    }
+  },
+  "localOnly": true,
+  "autoCompact": true,
+  "instructions": "",
+  "firstToken": 180,
+  "stall": 60,
+  "idleMinutes": 15
+}

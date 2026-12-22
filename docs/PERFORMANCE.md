@@ -1,0 +1,84 @@
+# Performance
+
+[Overview](../README.md) · [Roadmap](ROADMAP.md) · [Context and usage](CONTEXT.md)
+
+These numbers come from one **reference PC**: Ryzen 9 5900X, RTX 3080 10 GB, 32 GB of memory, Windows 11. Yours will differ. Run [the benchmark](../tools/bench.py) on your own model before changing GPU layers or threads:
+
+```powershell
+.venv\Scripts\python tools\bench.py C:\llama.cpp C:\Models\model.gguf --layers 40 --threads 4,8
+```
+
+## Throughput · 20 December 2026
+
+llama.cpp b13529, 128 prompt tokens, 24 generated tokens, 2 repeats, batch 128 and micro-batch 64. Rates are tokens per second. Each is a short throughput sample.
+
+| Model | Backend | CPU threads | GPU layers | Prompt | Decode |
+|---|---|---:|---:|---:|---:|
+| Swift 27B IQ2_XS | Vulkan | 4 | 40 | 219.53 | 4.86 |
+| Swift 27B IQ2_XS | Vulkan | 8 | 40 | 213.87 | **6.98** |
+| Swift 27B IQ2_XS | CUDA | 4 | 40 | 275.26 | 4.93 |
+| Swift 27B IQ2_XS | CUDA | 8 | 40 | **284.87** | 6.67 |
+| Qwen 4B | Vulkan | 4 | 99 requested | 2,905.64 | 154.10 |
+| Qwen 4B | CUDA | 4 | 99 requested | 3,500.82 | 167.04 |
+
+**What this shows.** A 27B model that does not fit in 10 GB of graphics memory gained about 44% decode speed from 8 threads instead of 4. CUDA read the short prompt faster, and neither backend was faster at everything.
+
+**Automatic GPU layers** are the default because they suit PCs that have not been measured. They leave 1 GiB of graphics memory free. A model much larger than the card can still leave little memory for other programs, as an earlier trial with the 27B model did, so set the layers by hand for those.
+
+### End-to-end samples
+
+One arithmetic reply followed by a small Python addition function through the actual local LangGraph node. Both models returned 42 for 17 + 25 and a correct short function. Cold time includes Python imports and model loading. The warm first-token interval starts inside the worker. These are different prompts and single measurements, not percentile estimates.
+
+| Model on Vulkan | Cold total | Warm first visible token | Warm total |
+|---|---:|---:|---:|
+| Swift 27B | 36.08 s | 1.42 s | 4.67 s |
+| Qwen 4B | 9.97 s | 0.05 s | 0.22 s |
+
+Stopping a reply takes effect at the next token and keeps the model loaded. The next request on the 4B model then began answering in 0.1 s. Before 22 December, stopping unloaded the model and the next request took about 5 s.
+
+### Windows build
+
+- Interface size: 95 kB of JavaScript and 5 kB of CSS, both gzip. Sample data is a separate 3 kB file that only the browser preview loads.
+- The native release created and then reopened a local workspace. The SQLite file modification time stayed unchanged on restart. A second launch retained one app instance. No tracked children remained after exit.
+- A 12-second idle sample with the local model unloaded averaged 0.033% total CPU across the host, Python and WebView process tree. This short check does not establish the five-minute CPU, memory or write budgets.
+
+## Still to measure
+
+Collect p50 and p95 for cold and warm Enter-to-first-visible-token, sustained decode at 1,024 tokens, key-to-paint with actual offload, plus peak RAM and VRAM. Compare a fixed coding set before favouring speed over answer accuracy. Warm launch stretch target is 800 ms.
+
+## What to measure
+
+Use a Windows release build, an empty data folder and a fixed fixture. Record commit, hardware, OS, WebView2 version, display scale, power mode and background workload with the results. Exclude dev servers and developer tools from idle measurements.
+
+| Measure | Initial target | Test |
+|---|---|---|
+| First usable view | Warm p95 ≤ 1.5 s | Time process launch through first painted, selectable task. Use 20 launches after one warm-up. Separately record the first launch after a reboot. |
+| Initial JavaScript | ≤ 200 KiB gzip | Sum boot chunks from the production manifest. Report CSS separately. Confirm the diff renderer is absent on launch. |
+| Queue interaction | p95 ≤ 100 ms | Move through 1,000 seeded tasks for 100 selections. Measure input to the next paint with the correct inspector content. |
+| Long conversation | p95 ≤ 100 ms key to paint | Replay 5,000 messages with a synthetic stream of 50 chunks per second for 60 seconds. Type while streaming and confirm that scrolling up holds the reading position. |
+| Idle shell | Mean < 1% total CPU, ≤ 250 MiB private working set | After 30 seconds settling, sample the host and its WebView2 process tree every second for five minutes. Keep the worker idle with the model unloaded. |
+| Idle storage | < 1 MiB app-owned writes in five minutes | Observe writes to the app profile, logs and database after startup. Report WebView cache writes separately. No model reads or recursive project scans. |
+| Stop and exit | Stop feedback ≤ 150 ms, owned processes gone ≤ 5 s after exit | Close during a local run. Check child process IDs, listeners and GPU memory. Repeat five times, including once with a stalled stream. |
+
+## Keep the shell cheap
+
+- Render only visible queue rows and a bounded portion of the transcript. Load older turns in pages and preserve the scroll anchor. Measure before adding a virtualisation library.
+- Buffer model fragments for up to 40 ms and flush immediately at completion. Update the active reply only. Highlight code after a fenced block closes. Keep the composer responsive during Markdown rendering.
+- Read task summaries first and fetch diffs on demand. For large patches, load one file at a time. Cancel stale reads when selection changes.
+- Keep logs bounded, batch persistence and avoid idle database writes. Minimise polling. Collect resource samples only while the monitor is open.
+- Start with one run at a time. Do not preload the model on launch. Offer an explicit unload action and show whether quiet mode is waiting for an active run.
+
+## Separate interface cost from model cost
+
+1. **Shell only** — run the fixture tests with no worker. This establishes the frontend baseline.
+2. **Deterministic replay** — send the same recorded synthetic stream through the worker twice. Compare timestamps at emission and paint to isolate rendering delay.
+3. **Local model** — run the same fixed prompt with identical model file, context, seed, output cap and GPU settings. Measure cold load, warm first token, output tokens per second, peak RAM, peak VRAM and end-to-end time separately. Report answer correctness as well as speed.
+4. **Team trial** — later, use a disposable checkout at a fixed revision with the same tests and provider for each run. Compare one and two workers on independent tasks. Count completed, accepted tasks per hour, retries, build minutes, bytes written by drive and tokens per accepted change. Stop if tests regress or tasks corrupt each other.
+
+## Decision rule
+
+Record raw observations, median and p95 where the sample size supports it. Repeat a missed target in the same conditions. Investigate the largest contributor before adding dependencies or increasing concurrency. Keep the simpler configuration unless the alternative improves accepted work per hour without degrading foreground responsiveness or correctness.
+
+| Commit | Scenario | Fixture | Samples | Median | p95 | Target | Outcome / notes |
+|---|---|---|---|---|---|---|---|
+| — | Shell launch | 1,000 tasks | — | — | — | 1.5 s | Pending 1,000-task run |

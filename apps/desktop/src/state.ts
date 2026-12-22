@@ -1,0 +1,212 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export type Profile = {
+  label: string;
+  path: string;
+  runtime: "vulkan" | "cuda";
+  layers: number;
+  threads: number;
+  batchThreads: number;
+  context: number;
+  output: number;
+  temperature: number;
+  minP: number;
+  topP: number;
+  seed: number;
+  cacheMiB: number;
+  flash: string;
+  kv: string;
+};
+export type Settings = {
+  version: number;
+  default: string;
+  models: Record<string, Profile>;
+  cli: Record<string, { enabled: boolean; model: string; window: number }>;
+  localOnly: boolean;
+  autoCompact: boolean;
+  instructions: string;
+  firstToken: number;
+  stall: number;
+  idleMinutes: number;
+};
+/** Token counts as the provider reported them. A missing count is unknown. */
+export type Usage = {
+  input?: number;
+  cached?: number;
+  output?: number;
+  reasoning?: number;
+  cost?: number;
+  model?: string;
+};
+export type Context = {
+  used: number;
+  window: number;
+  reserve?: number;
+  trained?: number;
+  instructions?: number;
+  notes?: number;
+};
+/** Notes that stand in for every message before `upto`. */
+export type Summary = {
+  text: string;
+  upto: number;
+  before: number;
+  after: number;
+  by: string;
+  time: number;
+};
+export type Message = {
+  role: "user" | "assistant";
+  content: string;
+  by?: string;
+  provider?: string;
+  cloud?: boolean;
+  /** Earlier turns went to the cloud provider with this message. */
+  shared?: boolean;
+  status?: string;
+  time?: number;
+  seconds?: number;
+  usage?: Usage;
+  context?: Context;
+  truncated?: boolean;
+  dropped?: number;
+  first?: number;
+  rev?: number;
+  file?: string;
+};
+export type Thread = {
+  id: string;
+  title: string;
+  messages: Message[];
+  project: string;
+  provider?: string;
+  summary?: Summary;
+  /** Last measurement of what the local model needs next, taken at message `at`. */
+  context?: Context & { provider: string; at: number };
+};
+export type Review = {
+  id: string;
+  base: string;
+  tree: string;
+  patch: string;
+  tested: boolean;
+  check: string;
+  log?: string;
+  branch?: string;
+  approved?: boolean;
+  feedback?: string;
+};
+export type Task = {
+  id: string;
+  origin?: string;
+  title: string;
+  brief: string;
+  thread: string;
+  assignee: string;
+  status: string;
+  review?: Review;
+};
+export type Project = {
+  id: string;
+  name: string;
+  path: string;
+  team: Record<string, string>;
+};
+export type Workspace = {
+  projects: Project[];
+  threads: Thread[];
+  tasks: Task[];
+  current: string;
+  paused: boolean;
+};
+export type Init = {
+  settings: Settings;
+  workspace: Workspace;
+  loaded: string;
+  rev: number;
+  runtimes: Record<string, { folder: string; ready: boolean }>;
+};
+export type Notice = { id: string; seq: number; kind: string; data: any };
+export const native = isTauri();
+export const uid = () => crypto.randomUUID();
+export const providerNames: Record<string, string> = {
+  codex: "Codex",
+  claude: "Claude Code",
+  antigravity: "Antigravity",
+};
+export const nameOf = (cfg: Settings, id: string) =>
+  providerNames[id] || cfg.models[id]?.label || "Choose model";
+export const statuses = [
+  "In review",
+  "Running",
+  "Queued",
+  "Interrupted",
+  "Failed",
+  "Cancelled",
+  "Done",
+];
+export function fresh(name = "My workspace", path = ""): Workspace {
+  const project = uid(),
+    current = uid();
+  return {
+    projects: [{ id: project, name, path, team: {} }],
+    threads: [
+      { id: current, project, title: "New conversation", messages: [] },
+    ],
+    tasks: [],
+    current,
+    paused: false,
+  };
+}
+const pending = new Map<
+  string,
+  {
+    event?: (e: Notice) => void;
+    resolve: (r: any) => void;
+    reject: (e: Error) => void;
+    seq: number;
+  }
+>();
+let ready: Promise<unknown> | undefined;
+export function request<T = any>(
+  op: string,
+  arg: Record<string, unknown> = {},
+  event?: (e: Notice) => void,
+): Promise<T> {
+  if (!native) return import("./demo").then((m) => m.respond(op, arg, event));
+  ready ??= listen<Notice & { reason?: string }>(
+    "synapse",
+    ({ payload: e }) => {
+      if (e.kind === "offline") {
+        for (const item of pending.values())
+          item.reject(
+            Error("The Synapse engine stopped. " + (e.reason || "Try again.")),
+          );
+        pending.clear();
+        return;
+      }
+      const item = pending.get(e.id);
+      if (!item || item.seq >= e.seq) return;
+      item.seq = e.seq;
+      item.event?.(e);
+      if (["phase", "text", "context"].includes(e.kind)) return;
+      pending.delete(e.id);
+      if (e.kind === "error")
+        item.reject(
+          Object.assign(Error(e.data.message || "Unknown error"), e.data),
+        );
+      else item.resolve({ ...e.data, stopped: e.kind === "stopped" });
+    },
+  );
+  return new Promise((resolve, reject) => {
+    const id = uid();
+    pending.set(id, { event, resolve, reject, seq: -1 });
+    ready!
+      .then(() => invoke("request", { message: { ...arg, op, id } }))
+      .catch((e) => {
+        pending.delete(id);
+        reject(Error(String(e)));
+      });
+  });
+}

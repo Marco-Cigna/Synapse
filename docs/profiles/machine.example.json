@@ -1,0 +1,15 @@
+{
+  "install": "D:\\Apps\\Synapse",
+  "data": "D:\\Synapse-data",
+  "python": "D:\\Synapse-python\\Scripts\\python.exe",
+  "runtimes": {
+    "vulkan": "D:\\llama.cpp\\vulkan",
+    "cuda": "D:\\llama.cpp\\cuda"
+  },
+  "cli": {
+    "codex": "D:\\Tools\\codex.exe"
+  },
+  "env": {
+    "CARGO_BUILD_JOBS": "4"
+  }
+}

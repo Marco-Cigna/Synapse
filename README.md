@@ -1,0 +1,81 @@
+# Synapse
+
+A Windows desktop workspace for AI models that run on your own PC. Chat privately with any GGUF model, bring in Codex, Claude Code or Antigravity when you choose to, and review code changes before they reach your project.
+
+[Roadmap](docs/ROADMAP.md) · [Context and usage](docs/CONTEXT.md) · [Integration](docs/INTEGRATION.md) · [Performance](docs/PERFORMANCE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+![A Synapse conversation with a reviewed patch, using sample data](docs/screens/conversation.png)
+
+## What it does
+
+- **Local chat.** Runs models through llama.cpp on your graphics card or CPU. Local messages never leave the PC.
+- **Context you can see.** Shows how full the model's window is and compacts long conversations into notes, so they can continue.
+- **Token usage.** Counts tokens per reply, conversation, day and model, for local models and CLIs.
+- **Optional CLIs.** Uses the Codex, Claude Code or Antigravity you already have installed. They are off by default, and each request shows the exact text before it is sent.
+- **Tasks and review.** Turns a message into a task, checks a patch in a separate Git worktree, runs your tests and commits an approved change to a new local branch. Nothing is pushed.
+
+Synapse 0.1 runs on Windows and installs from source. See the [roadmap](docs/ROADMAP.md) for progress towards a Windows installer and other upcoming work.
+
+## Install
+
+You need 64-bit Windows 11, or Windows 10 with the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/), and:
+
+- [Git](https://git-scm.com/download/win)
+- [Node.js](https://nodejs.org) 24 or later
+- [Rust](https://rustup.rs) 1.92 or later, with the Visual Studio C++ build tools
+- [Python 3.12](https://www.python.org/downloads/), 64-bit, with the `py` launcher
+
+In PowerShell, inside a clone of this repository:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install.ps1 -GetRuntime
+```
+
+This builds and tests Synapse, installs it to `%LOCALAPPDATA%\Programs\Synapse` with its own Python environment and adds a desktop shortcut. `-GetRuntime` also downloads the tested llama.cpp Vulkan build (31 MB) and verifies its checksum. Vulkan works with NVIDIA, AMD and Intel graphics.
+
+## First chat
+
+1. Download a chat model in GGUF format. [Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF) (`Q4_K_M`, 2.5 GB) is a good start for a card with 6 GB or more.
+2. Open Synapse, select **Choose a model file** and save the profile.
+3. Send a message. The first one loads the model.
+
+GPU layers and CPU threads are chosen automatically. To free the memory again, click the model name at the top right and select **Unload**.
+
+| Key | Action |
+|---|---|
+| Enter, Shift+Enter | Send, new line |
+| Ctrl+K | Search chats and actions |
+| Ctrl+N | New chat |
+| Ctrl+B | Show or hide the sidebar |
+| Ctrl+M | Choose a model |
+| Esc | Stop the reply |
+| `/context`, `/compact`, `/usage` | See the window, make room, see token usage |
+
+## Your data
+
+Everything is stored in `%LOCALAPPDATA%\app.synapse.workspace\data` as plain text: conversations, settings, token counts, patches and test output. To back it up, close Synapse and copy that folder. There is no telemetry. Synapse only contacts the internet through a CLI you enabled, or when the installer downloads its parts.
+
+Running a project's tests runs its code with your Windows permissions. Only do that for projects and patches you trust. [SECURITY.md](SECURITY.md) explains the limits.
+
+## Update, move or roll back
+
+Run the install command again to update. Close Synapse first. The previous program is kept in the `previous` folder and its database as `synapse.previous.sqlite`, because an older version cannot read newer settings.
+
+To use other folders, copy [machine.example.json](docs/profiles/machine.example.json) to `synapse.local.json`, keep the lines you need and run the installer again. Git ignores that file.
+
+## Develop
+
+```powershell
+cd apps\desktop
+npm ci
+npm run dev     # interface with sample data, in a browser
+npm run check   # types
+npm run build
+npm test        # needs a build
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the engine, the desktop app and the project's rules.
+
+## Licence
+
+[MIT](LICENSE). Synapse is an independent project. It is not related to Razer Synapse, Matrix Synapse or Azure Synapse. Codex, Claude Code and Antigravity belong to OpenAI, Anthropic and Google, who do not make or endorse Synapse.

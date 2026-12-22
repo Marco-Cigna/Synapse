@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "seq": {
+      "title": "Seq",
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "phase",
+        "text",
+        "context",
+        "done",
+        "error",
+        "stopped"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "data": {
+      "additionalProperties": true,
+      "title": "Data",
+      "type": "object"
+    }
+  },
+  "required": [
+    "id",
+    "seq",
+    "kind",
+    "data"
+  ],
+  "title": "Event",
+  "type": "object"
+}

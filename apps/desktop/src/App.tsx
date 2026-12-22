@@ -1,0 +1,1069 @@
+import { useState, useEffect, useRef, useMemo } from "react";
+import {
+  Bot,
+  Box,
+  ChartColumn,
+  ChevronRight,
+  ChevronDown,
+  ClipboardCheck,
+  Cloud,
+  Ellipsis,
+  Monitor,
+  PanelLeft,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  SquarePen,
+  Users,
+  Unplug,
+  X,
+} from "lucide-react";
+import {
+  fresh,
+  nameOf,
+  native,
+  request,
+  uid,
+  type Context,
+  type Init,
+  type Message,
+  type Project,
+  type Review,
+  type Settings,
+  type Task,
+  type Thread,
+  type Workspace,
+} from "./state";
+import { Agents, Dialog, Form } from "./Overlay";
+import { compactor, ContextDialog } from "./ContextView";
+import { SettingsView } from "./SettingsView";
+import { UsageView } from "./UsageView";
+import { Chat, Mark } from "./Chat";
+import { Tasks } from "./Tasks";
+import { ReviewView } from "./ReviewView";
+import {
+  command,
+  estimate,
+  full,
+  history,
+  meter,
+  short,
+  summarise,
+  transcript,
+} from "./tokens";
+
+function initial(data: Init) {
+  if (!data.workspace.projects?.length) data.workspace = fresh();
+  if (native) {
+    for (const t of data.workspace.tasks)
+      if (t.status === "Running") t.status = "Interrupted";
+    for (const t of data.workspace.threads)
+      for (const m of t.messages)
+        if (m.status === "Running") m.status = "Interrupted · retry when ready";
+  }
+  return data;
+}
+export function App() {
+  const [data, start] = useState<Init>(),
+    [error, fail] = useState("");
+  useEffect(() => {
+    let live = true;
+    request<Init>("init")
+      .then((r) => {
+        if (live) start(initial(r));
+      })
+      .catch((e) => fail(e.message));
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!data)
+    return (
+      <div className="empty">
+        <Mark />
+        {error ? (
+          <>
+            <h1>Synapse could not start</h1>
+            <p className="muted" role="alert">
+              {error}
+            </p>
+            <div className="suggestions">
+              <button className="primary" onClick={() => location.reload()}>
+                Reconnect
+              </button>
+            </div>
+          </>
+        ) : (
+          "Opening Synapse…"
+        )}
+      </div>
+    );
+  return <Desktop data={data} />;
+}
+type Run = {
+  thread: string;
+  provider: string;
+  phase: string;
+  compact?: boolean;
+};
+type Outgoing = {
+  thread: Thread;
+  text: string;
+  provider: string;
+  task?: Task;
+  /** Include earlier turns in a cloud request. */
+  share?: boolean;
+};
+type Page =
+  "Conversation" | "Tasks" | "Review" | "Agents" | "Usage" | "Settings";
+function Desktop({ data }: { data: Init }) {
+  const [ws, set] = useState<Workspace>(data.workspace),
+    [cfg, configure] = useState(data.settings),
+    [rev, version] = useState(data.rev),
+    [loaded, load] = useState(data.loaded);
+  const [page, go] = useState<Page>("Conversation"),
+    [rail, collapse] = useState(() => window.innerWidth <= 950),
+    [hidden, fold] = useState<Record<string, boolean>>({}),
+    [selected, select] = useState("");
+  const [modal, show] = useState(""),
+    [value, fill] = useState(""),
+    [query, search] = useState(""),
+    [toast, notify] = useState(""),
+    [saveError, warn] = useState("");
+  const [drafts, edit] = useState<Record<string, string>>({}),
+    [think, reason] = useState(false),
+    [active, run] = useState<Run>(),
+    [partial, stream] = useState("");
+  // A grant maps a provider and scope to whether earlier turns go along.
+  const [proposal, propose] = useState<Outgoing>(),
+    [scope, allow] = useState("once"),
+    [grants, grant] = useState<Record<string, boolean>>({});
+  const lock = useRef(false),
+    saves = useRef(Promise.resolve());
+  const thread = ws.threads.find((t) => t.id === ws.current)!,
+    project = ws.projects.find((p) => p.id === thread.project)!;
+  const list = useMemo(() => {
+    const ids = new Set(
+      ws.threads.filter((t) => t.project === project.id).map((t) => t.id),
+    );
+    return ws.tasks.filter((t) => ids.has(t.thread));
+  }, [ws.threads, ws.tasks, project.id]);
+  const linked = list.find((t) => t.thread === thread.id);
+  const task =
+    page === "Conversation"
+      ? linked
+      : list.find((t) => t.id === selected) || linked || list[0];
+  const provider = thread.provider || cfg.default,
+    draft = drafts[thread.id] || "",
+    busy = !!active,
+    here = active?.thread === thread.id,
+    replying = here && !active.compact;
+  const current = active?.provider || provider,
+    cloud = !!cfg.cli[current],
+    route = nameOf(cfg, current);
+  const close = () => show("");
+  function open(kind: string, text = "") {
+    fill(text);
+    search("");
+    show(kind);
+  }
+  function update(f: (w: Workspace) => Workspace) {
+    set(f);
+  }
+  function projectEdit(p: Project) {
+    update((w) => ({
+      ...w,
+      projects: w.projects.map((x) => (x.id === p.id ? p : x)),
+    }));
+  }
+  function taskEdit(t: Task, d: Partial<Task>) {
+    update((w) => ({
+      ...w,
+      tasks: w.tasks.map((x) => (x.id === t.id ? { ...x, ...d } : x)),
+    }));
+  }
+  function threadEdit(id: string, f: (t: Thread) => Partial<Thread>) {
+    update((w) => ({
+      ...w,
+      threads: w.threads.map((t) => (t.id === id ? { ...t, ...f(t) } : t)),
+    }));
+  }
+  function change(id: string) {
+    threadEdit(thread.id, () => ({ provider: id }));
+  }
+  function write(s: string) {
+    edit((d) => ({ ...d, [thread.id]: s }));
+  }
+  function chat(id: string) {
+    update((w) => ({ ...w, current: id }));
+    go("Conversation");
+    close();
+  }
+  function addChat(id = cfg.default, p = project, create = false) {
+    const t = {
+      id: uid(),
+      project: p.id,
+      title: "New conversation",
+      messages: [],
+      provider: id,
+    };
+    update((w) => ({
+      ...w,
+      current: t.id,
+      threads: [t, ...w.threads],
+      projects: create ? [...w.projects, p] : w.projects,
+    }));
+    fold((h) => ({ ...h, [p.id]: false }));
+    go("Conversation");
+    close();
+  }
+  function make(
+    fields: Pick<Task, "assignee" | "brief" | "title">,
+    review?: Review,
+  ) {
+    const id =
+      (project.name
+        .replace(/[^a-z0-9]/gi, "")
+        .slice(0, 3)
+        .toUpperCase() || "SYN") +
+      "-" +
+      (ws.tasks.length + 1) +
+      "-" +
+      uid().slice(0, 4).toUpperCase();
+    const t = review
+      ? thread
+      : {
+          id: uid(),
+          project: project.id,
+          title: fields.title,
+          messages: [],
+          provider: fields.assignee,
+        };
+    const record = {
+      ...fields,
+      id,
+      thread: t.id,
+      origin: thread.id,
+      status: review ? "In review" : "Queued",
+      review,
+    };
+    update((w) => ({
+      ...w,
+      current: t.id,
+      tasks: [record, ...w.tasks],
+      threads: review ? w.threads : [t, ...w.threads],
+    }));
+    select(id);
+    go(review ? "Review" : "Tasks");
+  }
+  function pause() {
+    update((w) => ({ ...w, paused: !w.paused }));
+    close();
+  }
+  function review() {
+    if (task) {
+      select(task.id);
+      go("Review");
+    }
+  }
+  function stop() {
+    request("cancel").catch((e) => notify(e.message));
+    close();
+  }
+  async function unload() {
+    try {
+      await request("unload");
+      load("");
+      notify("Local model unloaded");
+      close();
+    } catch (e) {
+      notify((e as Error).message);
+    }
+  }
+  async function save(settings: Settings) {
+    const r = await request("settings", { settings, rev });
+    grant({});
+    configure(r.settings);
+    version(r.rev);
+    notify("Profile saved · revision " + r.rev);
+  }
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width:950px)");
+    const resize = () => collapse(mq.matches);
+    mq.addEventListener("change", resize);
+    return () => mq.removeEventListener("change", resize);
+  }, []);
+  const committed = useRef<Workspace | null>(null);
+  useEffect(() => {
+    saves.current = saves.current
+      .then(async () => {
+        const keys = ["threads", "projects", "tasks"] as const;
+        const order: Record<string, unknown> = {
+          current: ws.current,
+          paused: ws.paused,
+        };
+        const changed: Record<string, unknown> = {};
+        for (const k of keys) {
+          const previous = new Set<unknown>(committed.current?.[k] || []);
+          order[k] = ws[k].map((row) => row.id);
+          changed[k] = ws[k].filter((row) => !previous.has(row));
+        }
+        await request("save", { order, changed });
+        committed.current = ws;
+        warn("");
+      })
+      .catch((e) => warn("Save failed · " + e.message));
+  }, [ws]);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => notify(""), 4800);
+    return () => clearTimeout(timer);
+  }, [toast]);
+  useEffect(() => {
+    if (!native) return;
+    const check = () =>
+      request("status")
+        .then((r) => load(r.loaded))
+        .catch((e) => notify(e.message));
+    check();
+    const timer = setInterval(check, 12000);
+    return () => clearInterval(timer);
+  }, [busy, page, rev]);
+  async function send(o: Outgoing, confirmed = false) {
+    if (lock.current || !o.text.trim()) return;
+    const id = o.provider,
+      external = !!cfg.cli[id],
+      tid = o.thread.id;
+    if (external) {
+      if (cfg.localOnly || !cfg.cli[id].enabled) {
+        notify("Enable " + nameOf(cfg, id) + " in Settings before sending.");
+        return;
+      }
+      const granted =
+        grants[id + ":" + tid] ?? grants[id + ":" + o.thread.project];
+      if (!confirmed && granted == null) {
+        propose(o);
+        allow("once");
+        open("cloud");
+        return;
+      }
+      if (!confirmed) o = { ...o, share: granted };
+    }
+    lock.current = true;
+    const past = history(o.thread),
+      shared = external && o.share && past.messages.length > 0;
+    const user: Message = {
+        role: "user",
+        content: o.text,
+        shared: shared || undefined,
+      },
+      bot: Message = {
+        role: "assistant",
+        by: nameOf(cfg, id),
+        provider: id,
+        cloud: external,
+        time: Date.now(),
+        rev,
+        content: "",
+        status: "Running",
+      };
+    // A CLI starts fresh each time, so it receives one message with everything in it.
+    const outgoing = external
+      ? [
+          {
+            role: "user",
+            content: shared ? transcript(o.thread, o.text) : o.text,
+          },
+        ]
+      : [...past.messages, { role: "user", content: o.text }];
+    const measured = (c: Context) => ({
+      context: { ...c, provider: id, at: o.thread.messages.length + 2 },
+    });
+    update((w) => ({
+      ...w,
+      current: tid,
+      threads: w.threads.map((t) =>
+        t.id === tid
+          ? {
+              ...t,
+              provider: id,
+              title: t.messages.length
+                ? t.title
+                : t.title === "New conversation"
+                  ? o.text.trim().split("\n")[0].slice(0, 64)
+                  : t.title,
+              messages: [...t.messages, user, bot],
+            }
+          : t,
+      ),
+    }));
+    if (o.task) taskEdit(o.task, { status: "Running" });
+    if (!o.task) edit((d) => ({ ...d, [tid]: "" }));
+    close();
+    go("Conversation");
+    reason(false);
+    run({ thread: tid, provider: id, phase: "Starting…" });
+    let answer = "",
+      sized = false,
+      frame = 0,
+      result: any = {},
+      error = "";
+    try {
+      result = await request(
+        "generate",
+        {
+          provider: id,
+          rev,
+          thread: tid,
+          reasoning: think,
+          consent: external ? id : undefined,
+          messages: outgoing,
+          notes: external ? undefined : o.thread.summary?.text,
+        },
+        (e) => {
+          if (e.kind === "phase")
+            run({ thread: tid, provider: id, phase: e.data.label });
+          if (e.kind === "context") {
+            sized = true;
+            threadEdit(tid, () => ({
+              ...measured(e.data.context),
+              ...(e.data.notes && {
+                summary: summarise(o.thread, past.index, e.data, bot.by!),
+              }),
+            }));
+          }
+          if (e.kind === "text") {
+            answer += e.data.text;
+            if (!frame)
+              frame = requestAnimationFrame(() => {
+                frame = 0;
+                stream(answer);
+              });
+          }
+        },
+      );
+      load(result.loaded || "");
+    } catch (e) {
+      // A failed request still reports what it used.
+      result = e;
+      error = (e as Error).message;
+    } finally {
+      cancelAnimationFrame(frame);
+      const reply = {
+        ...bot,
+        content: answer,
+        seconds: result.seconds,
+        first: result.first,
+        usage: result.usage,
+        context: external ? result.context : undefined,
+        truncated: result.truncated,
+        dropped: result.dropped,
+        status: error || (result.stopped ? "Stopped" : undefined),
+      };
+      threadEdit(tid, (t) => ({
+        messages: [...t.messages.slice(0, -1), reply],
+        // A turn without a reply is not sent again, so its measurement is void.
+        ...(answer && !external && result.context
+          ? measured(result.context)
+          : sized && { context: undefined }),
+      }));
+      if (result.warning) notify(result.warning);
+      if (o.task)
+        taskEdit(o.task, {
+          status: error ? "Failed" : result.stopped ? "Cancelled" : "In review",
+        });
+      lock.current = false;
+      run(undefined);
+      stream("");
+    }
+  }
+  async function compact(focus = "") {
+    close();
+    const id = compactor(cfg, provider),
+      past = history(thread),
+      tid = thread.id;
+    if (lock.current) return;
+    if (!id || !past.messages.length) {
+      notify(
+        id ? "Nothing to compact yet." : "Compacting needs a local model.",
+      );
+      return;
+    }
+    lock.current = true;
+    const status = (phase: string) =>
+      run({ thread: tid, provider: id, phase, compact: true });
+    status("Starting…");
+    try {
+      let note = "Compaction stopped. Nothing changed.";
+      const r = await request(
+        "compact",
+        {
+          provider: id,
+          rev,
+          thread: tid,
+          messages: past.messages,
+          notes: thread.summary?.text,
+          focus,
+        },
+        (e) => {
+          if (e.kind === "phase") status(e.data.label);
+          if (e.kind !== "context" || !e.data.notes) return;
+          threadEdit(tid, (t) => ({
+            summary: summarise(t, past.index, e.data, nameOf(cfg, id)),
+            context: {
+              ...e.data.context,
+              provider: id,
+              at: t.messages.length,
+            },
+          }));
+          note = `Compacted from ${full(e.data.before)} to ${full(e.data.after)} tokens`;
+        },
+      );
+      load(r.loaded || "");
+      notify(note);
+    } catch (e) {
+      notify((e as Error).message);
+    } finally {
+      lock.current = false;
+      run(undefined);
+    }
+  }
+  function submit(text: string) {
+    const c = command(text);
+    if (!c) return send({ text, thread, provider });
+    write("");
+    if (c.name === "compact") compact(c.rest);
+    else if (c.name === "usage") go("Usage");
+    else open("context");
+  }
+  const views: [string, () => void][] = [
+    ["New chat", () => addChat()],
+    ["Show context", () => open("context")],
+    ...(busy
+      ? []
+      : [["Compact conversation", () => compact()] as [string, () => void]]),
+    ["Token usage", () => go("Usage")],
+    ["Project details", () => open("edit")],
+    ["Tasks", () => go("Tasks")],
+    ["Agents", () => go("Agents")],
+    ["Settings", () => go("Settings")],
+    [ws.paused ? "Resume queue" : "Pause queue", pause],
+    ...(loaded && !busy
+      ? [["Unload model", unload] as [string, () => void]]
+      : []),
+    ...ws.threads.map(
+      (t) => [t.title, () => chat(t.id)] as [string, () => void],
+    ),
+  ];
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (modal) return;
+      const k = e.key.toLowerCase();
+      if (e.ctrlKey && ["b", "n", "k", "m"].includes(k)) {
+        e.preventDefault();
+        if (k === "b") collapse(!rail);
+        if (k === "n") addChat();
+        if (k === "k") open("search");
+        if (k === "m") {
+          go("Conversation");
+          setTimeout(() => document.getElementById("picker")?.focus());
+        }
+      }
+      if (e.key === "Escape" && active) stop();
+      if (
+        page === "Tasks" &&
+        task &&
+        !/INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName)
+      ) {
+        if (["j", "k", "arrowup", "arrowdown"].includes(k)) {
+          e.preventDefault();
+          select(
+            list[
+              (list.indexOf(task) +
+                (["k", "arrowup"].includes(k) ? -1 : 1) +
+                list.length) %
+                list.length
+            ].id,
+          );
+        }
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  const latest = thread.messages.at(-1);
+  const shown =
+    replying && latest
+      ? {
+          ...thread,
+          messages: [
+            ...thread.messages.slice(0, -1),
+            { ...latest, content: partial, status: undefined },
+          ],
+        }
+      : thread;
+  const gauge = useMemo(
+    () => meter(thread, cfg, provider, draft),
+    [thread, cfg, provider, draft],
+  );
+  // Count the reply while it streams. The engine sends exact figures at the end.
+  const written = replying && gauge && !cloud ? estimate(partial) : 0,
+    live = gauge && {
+      ...gauge,
+      used: gauge.used + written,
+      share: gauge.share + (written && written / gauge.limit),
+      exact: gauge.exact && !written,
+      parts: gauge.parts.map((x) =>
+        x.name === "Conversation" ? { ...x, tokens: x.tokens + written } : x,
+      ),
+    };
+  const nav = (
+    name: string,
+    Icon: typeof Bot,
+    action: () => void,
+    shortcut = "",
+  ) => (
+    <button
+      title={name}
+      className={page === name ? "selected" : ""}
+      onClick={action}
+    >
+      <Icon />
+      <span>{name}</span>
+      {shortcut && <kbd>{shortcut}</kbd>}
+    </button>
+  );
+
+  const preview = proposal
+    ? proposal.share
+      ? transcript(proposal.thread, proposal.text)
+      : proposal.text
+    : "";
+
+  return (
+    <div className={"shell " + (rail ? "rail" : "")}>
+      <aside className="sidebar">
+        <button
+          className="brand"
+          title="Conversation"
+          onClick={() => go("Conversation")}
+        >
+          <Mark />
+          <span>Synapse</span>
+        </button>
+        {nav("New chat", SquarePen, () => addChat())}
+        {nav("Search", Search, () => open("search"), "Ctrl K")}
+        {nav("Tasks", ClipboardCheck, () => go("Tasks"))}
+        {nav("Agents", Bot, () => go("Agents"))}
+        {nav("Usage", ChartColumn, () => go("Usage"))}
+        <div className="between cap">
+          <span>Projects</span>
+          <button
+            className="icon"
+            title="New project"
+            onClick={() => open("new")}
+          >
+            <Plus />
+          </button>
+        </div>
+        <div className="scroll projects">
+          {ws.projects.map((p) => {
+            const openProject = () => {
+              if (p !== project || rail)
+                chat(ws.threads.find((t) => t.project === p.id)!.id);
+              fold((h) => ({ ...h, [p.id]: p === project ? !h[p.id] : false }));
+            };
+            return (
+              <div key={p.id}>
+                <div className="project">
+                  <button title={p.name} onClick={openProject}>
+                    {hidden[p.id] ? <ChevronRight /> : <ChevronDown />}
+                    {Object.keys(p.team).length ? <Users /> : <Box />}
+                    <span>{p.name}</span>
+                  </button>
+                  {p === project && (
+                    <button
+                      className="icon"
+                      title="Project details"
+                      onClick={() => open("edit")}
+                    >
+                      <Ellipsis />
+                    </button>
+                  )}
+                </div>
+                {!hidden[p.id] && (
+                  <div className="tree">
+                    {ws.threads
+                      .filter((t) => t.project === p.id)
+                      .map((t) => (
+                        <button
+                          className={
+                            thread === t && page === "Conversation"
+                              ? "selected"
+                              : ""
+                          }
+                          key={t.id}
+                          title={t.title}
+                          onClick={() => chat(t.id)}
+                        >
+                          <i
+                            className={
+                              "dot " +
+                              (active?.thread === t.id
+                                ? "blue"
+                                : t === thread
+                                  ? linked?.status === "In review"
+                                    ? "amber"
+                                    : "mint"
+                                  : "")
+                            }
+                          />
+                          <span>{t.title}</span>
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {nav("Settings", SlidersHorizontal, () => go("Settings"))}
+      </aside>
+      <main>
+        <header className="top">
+          <button
+            title="Toggle sidebar · Ctrl+B"
+            onClick={() => collapse(!rail)}
+          >
+            <PanelLeft />
+          </button>
+          <button className="projectname" onClick={() => open("edit")}>
+            {project.name}
+          </button>
+          <span className="sep">/</span>
+          <span className="crumb">
+            {page === "Conversation" ? thread.title : page}
+          </span>
+          {!native && <small className="preview">Preview</small>}
+          <button
+            className={"route " + (cloud ? "amber" : "")}
+            onClick={() => open("runtime")}
+          >
+            {cloud ? (
+              <Cloud />
+            ) : (
+              <i
+                className={
+                  "dot " + (busy ? "blue" : loaded === route ? "mint" : "")
+                }
+              />
+            )}
+            {route} ·{" "}
+            {cloud
+              ? "Cloud"
+              : active
+                ? "Local · running"
+                : loaded === route
+                  ? "Local · ready"
+                  : "Local · unloaded"}
+          </button>
+        </header>
+        {saveError && (
+          <div role="alert" className="notice red">
+            {saveError}
+          </div>
+        )}
+        {page === "Conversation" && (
+          <Chat
+            key={thread.id}
+            thread={shown}
+            cfg={cfg}
+            task={linked}
+            provider={provider}
+            change={change}
+            draft={draft}
+            edit={write}
+            send={submit}
+            loading={replying}
+            compacting={here && !replying}
+            phase={partial ? "Generating…" : active?.phase || ""}
+            busy={busy}
+            stop={stop}
+            review={review}
+            make={(s) => open("task", s)}
+            attach={() => open("attach")}
+            patch={(s) => open("patch", s)}
+            think={think}
+            setThink={reason}
+            meter={live}
+            context={() => open("context")}
+            runtimes={data.runtimes}
+            settings={() => go("Settings")}
+          />
+        )}
+        {page === "Agents" && (
+          <Agents
+            project={project}
+            cfg={cfg}
+            edit={(team) => projectEdit({ ...project, team })}
+            start={(id) => addChat(id)}
+            settings={() => go("Settings")}
+          />
+        )}
+        {page === "Settings" && (
+          <SettingsView
+            cfg={cfg}
+            initial={provider}
+            loaded={loaded}
+            rev={rev}
+            runtimes={data.runtimes}
+            busy={busy}
+            save={save}
+            unload={unload}
+            notify={notify}
+          />
+        )}
+        {page === "Usage" && <UsageView notify={notify} />}
+        {page === "Tasks" && (
+          <Tasks
+            list={list}
+            task={task}
+            cfg={cfg}
+            paused={ws.paused}
+            busy={busy}
+            choose={(t) => select(t.id)}
+            make={() => open("task")}
+            pause={pause}
+            origin={() => chat(task!.origin!)}
+            chat={() => chat(task!.thread)}
+            review={review}
+            run={() =>
+              send({
+                provider: task!.assignee,
+                thread: ws.threads.find((t) => t.id === task!.thread)!,
+                text: task!.brief,
+                task,
+              })
+            }
+            edit={(d) => taskEdit(task!, d)}
+            patch={() => open("patch")}
+            stop={stop}
+          />
+        )}
+        {page === "Review" && task?.review && (
+          <ReviewView
+            key={task.review.id}
+            task={task}
+            save={(r) =>
+              taskEdit(task, {
+                review: r,
+                status: r.branch ? "Done" : "In review",
+              })
+            }
+            back={() => chat(task.thread)}
+            feedback={(s) => {
+              taskEdit(task, {
+                review: { ...task.review!, feedback: s, approved: false },
+              });
+              edit((d) => ({ ...d, [task.thread]: s }));
+              chat(task.thread);
+            }}
+            notify={notify}
+          />
+        )}
+      </main>
+      {modal === "runtime" && (
+        <Dialog title="Runtime" close={close}>
+          <p className="line">
+            {cloud ? <Cloud /> : <Monitor />}
+            {route} · {cloud ? "Cloud" : "Local"} · {active?.phase || "Idle"}
+          </p>
+          <p className="muted">
+            {loaded ? "Loaded on this PC · " + loaded : "No local model loaded"}
+          </p>
+          {active && (
+            <>
+              <button onClick={() => chat(active.thread)}>
+                Go to active thread
+              </button>
+              <button onClick={stop}>Stop generation</button>
+            </>
+          )}
+          <div className="line">
+            <button className="soft" onClick={pause}>
+              {ws.paused ? <Play /> : <Pause />}
+              {ws.paused ? "Resume queue" : "Pause queue"}
+            </button>
+            <button
+              disabled={!loaded || busy}
+              onClick={unload}
+              className="soft"
+            >
+              <Unplug />
+              Unload
+            </button>
+          </div>
+          <p className="muted">Cloud permissions expire when Synapse closes.</p>
+          <button
+            className="soft"
+            disabled={!Object.keys(grants).length}
+            onClick={() => {
+              grant({});
+              close();
+            }}
+          >
+            Revoke permissions ({Object.keys(grants).length})
+          </button>
+        </Dialog>
+      )}
+      {modal === "cloud" && proposal && (
+        <Dialog
+          title={"Send to " + nameOf(cfg, proposal.provider) + "?"}
+          close={close}
+        >
+          <p className="line amber">
+            <Cloud />
+            Cloud · {cfg.cli[proposal.provider].model || "CLI account default"}
+          </p>
+          <p>
+            Synapse passes this text to the installed CLI. Your provider may
+            retain data and charge for usage. The CLI may read additional data
+            under its own permissions.
+          </p>
+          {!!history(proposal.thread).messages.length && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!proposal.share}
+                onChange={(e) =>
+                  propose({ ...proposal, share: e.target.checked })
+                }
+              />
+              Include earlier turns of this conversation
+            </label>
+          )}
+          <pre>{preview}</pre>
+          <small>About {short(estimate(preview))} tokens</small>
+          <label>
+            Permission for this provider
+            <select value={scope} onChange={(e) => allow(e.target.value)}>
+              <option value="once">This request only</option>
+              <option value="thread">This conversation until exit</option>
+              <option value="project">This project until exit</option>
+            </select>
+          </label>
+          {scope !== "once" && (
+            <p className="amber">
+              Further sends in this scope skip this preview
+              {proposal.share ? " and include earlier turns" : ""}. Revoke
+              permission in Runtime.
+            </p>
+          )}
+          <div className="end">
+            <button onClick={close}>Cancel</button>
+            <button
+              className="primary"
+              onClick={() => {
+                if (scope !== "once")
+                  grant({
+                    ...grants,
+                    [proposal.provider +
+                    ":" +
+                    (scope === "thread"
+                      ? proposal.thread.id
+                      : proposal.thread.project)]: !!proposal.share,
+                  });
+                send(proposal, true);
+              }}
+            >
+              Allow and send
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {modal === "context" && (
+        <ContextDialog
+          thread={thread}
+          cfg={cfg}
+          provider={provider}
+          meter={live}
+          busy={busy}
+          close={close}
+          compact={compact}
+          restore={() => {
+            threadEdit(thread.id, () => ({
+              summary: undefined,
+              context: undefined,
+            }));
+            close();
+          }}
+          settings={() => {
+            close();
+            go("Settings");
+          }}
+        />
+      )}
+      {modal === "search" && (
+        <Dialog title="Search & actions" close={close}>
+          <input
+            placeholder="Find a chat or action…"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+          <div className="commands">
+            {views
+              .filter(([k]) => k.toLowerCase().includes(query.toLowerCase()))
+              .map(([title, action], i) => (
+                <button
+                  key={i}
+                  onClick={() => {
+                    close();
+                    action();
+                  }}
+                >
+                  {title}
+                </button>
+              ))}
+          </div>
+        </Dialog>
+      )}
+      {["edit", "new", "task", "patch", "attach"].includes(modal) && (
+        <Form
+          kind={modal}
+          project={project}
+          cfg={cfg}
+          value={value}
+          provider={provider}
+          close={close}
+          put={(p) =>
+            modal === "edit" ? projectEdit(p) : addChat(cfg.default, p, true)
+          }
+          make={make}
+          attach={(s) => write(draft + s)}
+          review={(r) => {
+            if (task) {
+              taskEdit(task, { review: r, status: "In review" });
+              review();
+            } else
+              make(
+                {
+                  title: thread.title,
+                  brief: "Review proposed change",
+                  assignee: provider,
+                },
+                r,
+              );
+          }}
+        />
+      )}
+      {toast && (
+        <button className="toast" role="status" onClick={() => notify("")}>
+          {toast}
+          <X />
+        </button>
+      )}
+    </div>
+  );
+}

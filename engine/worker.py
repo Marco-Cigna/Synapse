@@ -1,0 +1,267 @@
+"""Private stdin/stdout bridge. No network server is exposed by Synapse."""
+
+import os, sys, threading, time, json, itertools, sqlite3
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.update(
+    LANGSMITH_TRACING="false",
+    LANGCHAIN_TRACING="false",
+    LANGCHAIN_TRACING_V2="false",
+    NO_PROXY=",".join(
+        filter(None, (os.environ.get("NO_PROXY"), "localhost,127.0.0.1"))
+    ),
+)
+for key in list(os.environ):
+    if key.startswith(("OPENAI_", "LANGSMITH_", "ANTHROPIC_", "LANGCHAIN_API")):
+        os.environ.pop(key, None)
+from profiles import (
+    DATA,
+    RUNTIMES,
+    Settings,
+    Event,
+    initdb,
+    current,
+    update,
+    workspace,
+    sync,
+)
+from inference import Runtime
+import agents, review, usage
+from pydantic import ValidationError
+
+write_lock = threading.Lock()
+stop = threading.Event()
+runtime = Runtime()
+running = None
+
+
+def emit(i):
+    seq = itertools.count()
+
+    def send(kind, **data):
+        obj = Event(id=i, seq=next(seq), kind=kind, data=data)
+        with write_lock:
+            print(obj.model_dump_json(), flush=True)
+
+    return send
+
+
+def job_of(req):
+    """Validate one conversation request from the window."""
+    history, notes = req["messages"], req.get("notes", "")
+    if (
+        not history
+        or history[0].get("role") != "user"
+        or not isinstance(notes, str)
+        or any(
+            set(x) != {"role", "content"}
+            or x["role"] not in ("user", "assistant")
+            or not isinstance(x["content"], str)
+            for x in history
+        )
+    ):
+        raise ValueError("Invalid chat request")
+    return {
+        "messages": history,
+        "notes": notes,
+        "think": bool(req.get("reasoning")),
+        "manual": req.get("op") == "compact",
+        "focus": str(req.get("focus", ""))[:500],
+    }
+
+
+def generate(req, cfg, send):
+    began = time.monotonic()
+    # The runner fills stats as it goes, so a stopped or failed turn still counts.
+    name, stats, extra = req.get("provider"), {}, {}
+    try:
+        job = job_of(req)
+        send("phase", label="Starting runner")
+        if name in cfg.models:
+            runtime.generate(cfg.models[name], cfg, job, stats, send, stop)
+        elif job["manual"]:
+            raise ValueError("Compacting needs a local model.")
+        elif (
+            name in cfg.cli
+            and cfg.cli[name].enabled
+            and not cfg.localOnly
+            and req.get("consent") == name
+        ):
+            # A stateless external turn only sees the previewed message.
+            if len(job["messages"]) != 1:
+                raise ValueError("Preview the outgoing prompt before sharing")
+            send("phase", label="Waiting for " + name)
+            prompt = job["messages"][0]["content"]
+            agents.run_cli(name, cfg.cli[name], prompt, cfg, stats, send, stop)
+        else:
+            raise ValueError("Provider not enabled or awaiting consent")
+        status = "stopped" if stop.is_set() else "done"
+    except Exception as e:
+        status = "stopped" if stop.is_set() else "error"
+        if status == "error":
+            known = isinstance(e, (OSError, RuntimeError, ValueError, MemoryError))
+            extra["message"] = str(e)[:500] if known else type(e).__name__
+    seconds = round(time.monotonic() - began, 2)
+    if "model" in stats:
+        try:
+            usage.record(
+                DATA,
+                stats,
+                stats.pop("limits", {}).values(),
+                provider=name,
+                model=stats["model"],
+                cloud=name in cfg.cli,
+                kind="test" if req.get("draft") else req.get("op", "generate"),
+                thread=str(req.get("thread", "")),
+                status=status,
+                seconds=seconds,
+            )
+        except sqlite3.Error:
+            extra["warning"] = "Token usage was not saved. Check free disk space."
+    keys = ("context", "first", "truncated", "dropped")
+    send(
+        status,
+        loaded=runtime.loaded(),
+        seconds=seconds,
+        usage={k: stats[k] for k in (*usage.COUNTS, "model") if k in stats},
+        **{k: stats[k] for k in keys if k in stats},
+        **extra,
+    )
+
+
+def request(req, db, send):
+    global running
+    op = req.get("op")
+    busy = running is not None and running.is_alive()
+    if op == "save":
+        sync(db, req["order"], req["changed"])
+        return {}
+    rev, cfg = current(db)
+    if op == "init":
+        return {
+            "settings": cfg.model_dump(),
+            "rev": rev,
+            "workspace": workspace(db),
+            "loaded": runtime.loaded(),
+            "runtimes": {
+                name: {
+                    "folder": str(folder),
+                    "ready": (folder / "llama-server.exe").is_file(),
+                }
+                for name, folder in RUNTIMES.items()
+            },
+        }
+    if op == "settings":
+        return update(db, req["rev"], req["settings"])
+    if op == "previous":
+        item = db.execute(
+            "SELECT payload FROM profiles WHERE rev=?", (rev - 1,)
+        ).fetchone()
+        if not item:
+            raise ValueError("No prior revision")
+        return {"settings": json.loads(item[0])}
+
+    if op == "usage":
+        return usage.report(db, req.get("days", 30), req.get("thread", ""))
+    if op == "status":
+        return {"loaded": runtime.loaded(), "busy": busy}
+    if op == "cancel":
+        stop.set()
+        return {}
+    if op == "pick":
+        from tkinter import Tk, filedialog
+
+        root = Tk()
+        try:
+            root.withdraw()
+            root.attributes("-topmost", True)
+            path = (
+                filedialog.askdirectory(parent=root)
+                if req.get("folder")
+                else filedialog.askopenfilename(
+                    parent=root, filetypes=[("GGUF", "*.gguf")]
+                )
+            )
+            return {"path": str(Path(path)) if path else ""}
+        finally:
+            root.destroy()
+    if op == "files":
+        return {"text": review.get_files(req["path"], req["files"])}
+    if busy:
+        raise ValueError("Finish the active run first.")
+    if op == "unload":
+        runtime.stop()
+        return {}
+    if op in ("generate", "compact"):
+        if req.get("rev") != rev:
+            raise ValueError("Settings revision changed. Reload Synapse.")
+        if req.get("draft"):
+            if req["provider"] in cfg.cli:
+                raise ValueError("Save CLI settings before testing")
+            cfg = Settings.model_validate(req["draft"])
+        stop.clear()
+        running = threading.Thread(target=generate, args=(req, cfg, send), daemon=True)
+        running.start()
+        return None
+    if op in ("probe", "preview", "test", "apply"):
+        if op in ("test", "apply") and req.get("confirmed") != op:
+            raise ValueError("Review confirmation required")
+
+        def perform():
+            try:
+                if op == "probe":
+                    result = agents.check(req["provider"])
+                elif op == "preview":
+                    result = review.preview(req["path"], req["patch"])
+                else:
+                    result = review.change(req["review"], op, req.get("suite"))
+                send("done", **result)
+            except Exception as e:
+                send("error", message=str(e)[:800])
+
+        running = threading.Thread(target=perform, daemon=True)
+        running.start()
+        return None
+    raise ValueError("Unknown request")
+
+
+def main():
+    from lifetime import guard_children
+
+    guard_children()
+    db = initdb()
+
+    def maintain():
+        while True:
+            time.sleep(8)
+            if not running or not running.is_alive():
+                runtime.maintenance()
+
+    threading.Thread(target=maintain, daemon=True).start()
+    try:
+        for line in sys.stdin:
+            req = json.loads(line)
+            send = emit(req["id"])
+            try:
+                result = request(req, db, send)
+                if result is not None:
+                    send("done", **result)
+            except ValidationError as e:
+                issue = e.errors()[0]
+                send(
+                    "error",
+                    message=".".join(map(str, issue["loc"])) + " " + issue["msg"],
+                )
+            except Exception as e:
+                send("error", message=str(e)[:800])
+    finally:
+        stop.set()
+        runtime.stop()
+        if running:
+            running.join(2)
+        db.close()
+
+
+if __name__ == "__main__":
+    main()

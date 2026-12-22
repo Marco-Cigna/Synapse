@@ -1,0 +1,40 @@
+# This PC's folders and private working notes
+/synapse.local.json
+/local/
+
+# Developer settings and build products
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+node_modules/
+dist/
+target/
+coverage/
+*.tsbuildinfo
+**/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+Thumbs.db
+.DS_Store
+
+# Keep runtime data, credentials and models out of Git
+*.key
+*.pem
+*.gguf
+*.safetensors
+*.sqlite*
+*.db
+*.db-*
+*.log
+/data/
+/models/
+/runtime/
+/cache/
+/logs/
+/tmp/
+/worktrees/
+/apps/desktop/src-tauri/gen/
+.ruff_cache/

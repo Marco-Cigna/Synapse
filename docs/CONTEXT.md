@@ -1,0 +1,88 @@
+# Context windows and token usage
+
+[Overview](../README.md) · [Roadmap](ROADMAP.md) · [Integration](INTEGRATION.md)
+
+A model can only read a limited number of tokens at once. Synapse measures that window before every local request, makes room when it fills up and records what each request used.
+
+![Context dialog with the share of the window in use](screens/context.png)
+
+## In the app
+
+| Where | What it shows |
+|---|---|
+| Ring beside the send button | Share of the usable window in use, including your draft. Amber from 80%. It turns red at 100% when automatic compaction is off. |
+| **Context** (click the ring, or type `/context`) | Tokens held by instructions, notes, conversation and draft, plus free space and the part held for the reply. |
+| Line in the conversation | Where earlier messages were compacted. **View notes** shows exactly what the model kept. |
+| Each reply | Time, tokens in and tokens out. Hover for cache, reasoning, cost and model. |
+| **Usage** (sidebar, or type `/usage`) | Totals, tokens per day, a table by model, and plan limits when a CLI reports them. |
+
+`/compact` makes room straight away. Add a focus to keep more detail on one subject: `/compact the database schema`. The same actions are in Ctrl+K.
+
+## How the window is divided
+
+With the default profile:
+
+```
+8,192 window = 7,136 usable + 1,024 held for the reply + 32 safety margin
+```
+
+**Max output** is held back so a reply always has room to finish. The ring counts against the usable part, so 100% is the point where Synapse has to act. If a window is set larger than the model was trained for, the smaller number applies.
+
+## Before each local request
+
+1. The full request is rendered with the model's own chat template and counted with its own tokenizer. In live tests this matched the token count the server reported afterwards on every request.
+2. If it fits, it is sent unchanged.
+3. If it does not fit, older messages are compacted into notes.
+4. If automatic compaction is off, or the notes fail, the oldest messages are left out and the reply says how many.
+5. A single message that is too large on its own is refused, with its size and the space available.
+
+The app shows an estimate, marked with ≈, only for text the model has not measured yet.
+
+## Compaction
+
+The most recent messages, up to 35% of the usable window, stay word for word. Everything before them becomes notes that travel with the oldest message kept.
+
+- Your conversation is not changed. **Use the full history again** in the Context dialog removes the notes.
+- New notes are added below earlier ones. They are only rewritten once they pass 2,048 tokens, or a quarter of a window smaller than 8,192.
+- History that is larger than the window, for example from a model with a bigger one, is read in several passes.
+- It always runs on a local model. A conversation with a CLI is never sent out to be summarised.
+- The tokens it uses are counted like any other request.
+
+Notes lose detail, and small models lose more. With Qwen3 4B and a 4,096 window, five compactions in a row kept 13 and 14 of 14 test facts in two runs. Rewriting the notes every time had kept 9 and 11. A larger window means fewer compactions.
+
+## Choosing a window
+
+Set it per model under **Settings → Context window**. A larger window uses more graphics memory. Measured on the [reference PC](PERFORMANCE.md) with Qwen3 4B Q4_K_M and automatic GPU layers:
+
+| Window | Graphics memory | Time to read and answer |
+|---:|---:|---|
+| 8,192 | 3.9 GB | 8.2 s for 6,304 tokens |
+| 16,384 | 4.8 GB | 10.5 s for 13,472 tokens |
+
+If the graphics card runs out, llama.cpp keeps some layers on the CPU, which is slower. The `q8_0` KV cache with flash attention on needs less memory per token.
+
+## What each provider reports
+
+Input always includes cached tokens. A count that a provider does not report is shown as a dash and never guessed.
+
+| | Local | Codex | Claude Code | Antigravity |
+|---|---|---|---|---|
+| Input, cached, output | Yes | Yes | Yes | When its version sends them |
+| Reasoning tokens | Calculated from hidden output | Yes | When reported | When its version sends them |
+| Context in use | Exact | Only for turns without tool calls | Yes | Yes |
+| Window size | Yes | No. Set it in Settings. | Yes | Yes |
+| Cost | None | No | Estimate | When reported in US dollars |
+| Plan limits | None | No | Yes | No |
+
+- Codex adds up every model call in a turn. That total is right for usage but larger than the context after a tool call, so the context is left blank.
+- Codex sends no usage for a turn that fails.
+- Cost is an estimate made by the CLI. Your bill comes from the provider.
+- The CLI figures were checked against each provider's published format using recorded examples. They have not yet been compared with a live account.
+
+A CLI request starts a new session each time. To carry a conversation over, tick **Include earlier turns** in the confirmation and check the full text before you send it. Compacting first makes that text shorter.
+
+## What is stored
+
+One row per request in the local database: time, provider, model, conversation, status, token counts, estimated cost and duration. Prompts and replies are never part of it. Stopped and failed requests are included, because their tokens were used.
+
+The code is in [context.py](../engine/context.py), [usage.py](../engine/usage.py), `read_usage` in [agents.py](../engine/agents.py) and [tokens.ts](../apps/desktop/src/tokens.ts).

@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CLI": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "model": {
+          "default": "",
+          "maxLength": 96,
+          "pattern": "^([a-zA-Z0-9][a-zA-Z0-9_.:/-]*)?$",
+          "title": "Model",
+          "type": "string"
+        },
+        "window": {
+          "default": 0,
+          "maximum": 100000000,
+          "minimum": 0,
+          "title": "Window",
+          "type": "integer"
+        }
+      },
+      "title": "CLI",
+      "type": "object"
+    },
+    "Local": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "maxLength": 1024,
+          "title": "Path",
+          "type": "string"
+        },
+        "runtime": {
+          "default": "vulkan",
+          "enum": [
+            "cuda",
+            "vulkan"
+          ],
+          "title": "Runtime",
+          "type": "string"
+        },
+        "layers": {
+          "default": -1,
+          "maximum": 999,
+          "minimum": -1,
+          "title": "Layers",
+          "type": "integer"
+        },
+        "threads": {
+          "default": 0,
+          "maximum": 256,
+          "minimum": 0,
+          "title": "Threads",
+          "type": "integer"
+        },
+        "batchThreads": {
+          "default": 0,
+          "maximum": 256,
+          "minimum": 0,
+          "title": "Batchthreads",
+          "type": "integer"
+        },
+        "context": {
+          "default": 8192,
+          "maximum": 1048576,
+          "minimum": 1024,
+          "title": "Context",
+          "type": "integer"
+        },
+        "output": {
+          "default": 1024,
+          "maximum": 131072,
+          "minimum": 1,
+          "title": "Output",
+          "type": "integer"
+        },
+        "temperature": {
+          "default": 0.3,
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "topP": {
+          "default": 0.95,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Topp",
+          "type": "number"
+        },
+        "minP": {
+          "default": 0.05,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Minp",
+          "type": "number"
+        },
+        "seed": {
+          "default": -1,
+          "maximum": 2147483647,
+          "minimum": -1,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "cacheMiB": {
+          "default": 256,
+          "maximum": 65536,
+          "minimum": 0,
+          "title": "Cachemib",
+          "type": "integer"
+        },
+        "flash": {
+          "default": "auto",
+          "enum": [
+            "on",
+            "off",
+            "auto"
+          ],
+          "title": "Flash",
+          "type": "string"
+        },
+        "kv": {
+          "default": "f16",
+          "enum": [
+            "f16",
+            "q8_0"
+          ],
+          "title": "Kv",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "Local",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 2,
+      "default": 2,
+      "title": "Version",
+      "type": "integer"
+    },
+    "default": {
+      "type": "string",
+      "default": "local",
+      "title": "Default"
+    },
+    "models": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Local"
+      },
+      "title": "Models",
+      "type": "object"
+    },
+    "cli": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CLI"
+      },
+      "title": "Cli",
+      "type": "object"
+    },
+    "localOnly": {
+      "default": true,
+      "title": "Localonly",
+      "type": "boolean"
+    },
+    "autoCompact": {
+      "default": true,
+      "title": "Autocompact",
+      "type": "boolean"
+    },
+    "instructions": {
+      "default": "",
+      "maxLength": 4000,
+      "title": "Instructions",
+      "type": "string"
+    },
+    "firstToken": {
+      "default": 180,
+      "maximum": 900,
+      "minimum": 10,
+      "title": "Firsttoken",
+      "type": "integer"
+    },
+    "stall": {
+      "default": 60,
+      "maximum": 600,
+      "minimum": 5,
+      "title": "Stall",
+      "type": "integer"
+    },
+    "idleMinutes": {
+      "default": 15,
+      "maximum": 120,
+      "minimum": 1,
+      "title": "Idleminutes",
+      "type": "integer"
+    }
+  },
+  "title": "Settings",
+  "type": "object"
+}

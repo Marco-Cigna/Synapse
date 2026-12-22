@@ -1,0 +1,325 @@
+import { useEffect, useMemo, useState } from "react";
+import { providerNames, request } from "./state";
+import {
+  ceiling,
+  daily,
+  full,
+  money,
+  percent,
+  series,
+  short,
+  tokens,
+  total,
+  type Report,
+  type Totals,
+  type UsageRow,
+} from "./tokens";
+
+const ranges = { Today: 1, "7 days": 7, "30 days": 30, "90 days": 90 };
+const order = ["local", ...Object.keys(providerNames)];
+const label = (id: string) => providerNames[id] || "Local";
+const count = (n: number | null) => (n == null ? "—" : full(n));
+const date = (day: string) =>
+  new Date(day + "T00:00:00").toLocaleDateString([], {
+    day: "numeric",
+    month: "short",
+  });
+const kinds: Record<string, string> = {
+  five_hour: "5-hour limit",
+  seven_day: "Weekly limit",
+  seven_day_opus: "Weekly Opus limit",
+  seven_day_sonnet: "Weekly Sonnet limit",
+  overage: "Extra usage",
+};
+const states: Record<string, string> = {
+  allowed: "Available",
+  allowed_warning: "Nearly used",
+  rejected: "Reached",
+};
+
+function Chart({ report, days }: { report: Report; days: number }) {
+  const [at, point] = useState<number>();
+  const list = useMemo(() => daily(report, days), [report, days]),
+    top = ceiling(Math.max(...list.map((d) => d.total))),
+    used = order.filter((k) => list.some((d) => d.parts[k])),
+    day = at == null ? undefined : list[at];
+  return (
+    <section className="chart">
+      <div className="between">
+        <h2>Tokens per day</h2>
+        {used.length > 1 && (
+          <div className="legend">
+            {used.map((k) => (
+              <span key={k}>
+                <i className={"swatch c-" + k} />
+                {label(k)}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="plot">
+        {[top, top / 2, 0].map((n) => (
+          <small key={n} style={{ bottom: (n / top) * 100 + "%" }}>
+            {short(n)}
+          </small>
+        ))}
+        <div
+          className="bars"
+          tabIndex={0}
+          role="group"
+          aria-label="Tokens per day. Use the arrow keys to read each day."
+          onPointerLeave={() => point(undefined)}
+          onBlur={() => point(undefined)}
+          onKeyDown={(e) => {
+            const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+            if (!step) return;
+            e.preventDefault();
+            point(
+              Math.min(
+                days - 1,
+                Math.max(0, (at ?? (step > 0 ? -1 : days)) + step),
+              ),
+            );
+          }}
+        >
+          {list.map((d, i) => (
+            <div
+              key={d.day}
+              className={i === at ? "active" : ""}
+              onPointerEnter={() => point(i)}
+            >
+              {used.map(
+                (k) =>
+                  d.parts[k] > 0 && (
+                    <i
+                      key={k}
+                      className={"c-" + k}
+                      style={{ height: (d.parts[k] / top) * 100 + "%" }}
+                    />
+                  ),
+              )}
+            </div>
+          ))}
+        </div>
+        {day && (
+          <div
+            className="tip"
+            role="status"
+            style={
+              at! < days / 2
+                ? { left: ((at! + 1) / days) * 100 + "%" }
+                : { right: (1 - at! / days) * 100 + "%" }
+            }
+          >
+            <small>{date(day.day)}</small>
+            <strong>{full(day.total)} tokens</strong>
+            {used
+              .filter((k) => day.parts[k])
+              .map((k) => (
+                <span key={k}>
+                  <i className={"swatch c-" + k} />
+                  {label(k)}
+                  <b>{full(day.parts[k])}</b>
+                </span>
+              ))}
+          </div>
+        )}
+      </div>
+      <div className="between ticks">
+        {[0, Math.floor((days - 1) / 2), days - 1].map((i) => (
+          <small key={i}>{i === days - 1 ? "Today" : date(list[i].day)}</small>
+        ))}
+      </div>
+      <details>
+        <summary>Daily figures</summary>
+        <div className="wide">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Day</th>
+                {used.map((k) => (
+                  <th scope="col" key={k}>
+                    {label(k)}
+                  </th>
+                ))}
+                <th scope="col">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list
+                .filter((d) => d.total)
+                .reverse()
+                .map((d) => (
+                  <tr key={d.day}>
+                    <th scope="row">{date(d.day)}</th>
+                    {used.map((k) => (
+                      <td key={k}>{full(d.parts[k] || 0)}</td>
+                    ))}
+                    <td>{full(d.total)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  );
+}
+
+export function UsageView({ notify }: { notify: (s: string) => void }) {
+  const [days, range] = useState(30),
+    [report, load] = useState<Report & { days: number }>();
+  useEffect(() => {
+    let live = true;
+    request<Report>("usage", { days })
+      .then((r) => live && load({ ...r, days }))
+      .catch((e) => notify(e.message));
+    return () => {
+      live = false;
+    };
+  }, [days]);
+  if (!report) return <div className="scroll" />;
+  const sum = total(report.rows),
+    groups = new Map<string, UsageRow[]>();
+  for (const r of report.rows) {
+    const key = r.provider + "\n" + r.model;
+    groups.set(key, [...(groups.get(key) || []), r]);
+  }
+  const models = [...groups.values()]
+    .map((rows) => ({ ...rows[0], ...total(rows) }) as UsageRow & Totals)
+    .sort((a, b) => tokens(b) - tokens(a));
+  const tile = (name: string, value: string, note?: string | false | null) => (
+    <div>
+      <small>{name}</small>
+      <strong>{value}</strong>
+      <small>{note}</small>
+    </div>
+  );
+  return (
+    <div className="scroll">
+      <div className="page settings usage">
+        <div className="between">
+          <h1>Token usage</h1>
+          <div className="ranges" role="group" aria-label="Period">
+            {Object.entries(ranges).map(([name, n]) => (
+              <button
+                key={n}
+                aria-pressed={days === n}
+                onClick={() => range(n)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        </div>
+        {!models.length ? (
+          <p className="muted">
+            Nothing recorded in this period. Every reply adds its token counts
+            here. Prompts and replies are never part of this record.
+          </p>
+        ) : (
+          <>
+            <div className="tiles">
+              {tile("Requests", count(sum.requests))}
+              {tile(
+                "Input tokens",
+                sum.input == null ? "—" : short(sum.input),
+                !!sum.input &&
+                  sum.cached != null &&
+                  percent(sum.cached / sum.input) + " from cache",
+              )}
+              {tile(
+                "Output tokens",
+                sum.output == null ? "—" : short(sum.output),
+                !!sum.reasoning && short(sum.reasoning) + " reasoning",
+              )}
+              {sum.cost != null &&
+                tile("Cost", money(sum.cost), "Estimated by the CLI")}
+            </div>
+            {report.days > 1 && <Chart report={report} days={report.days} />}
+            <section>
+              <h2>By model</h2>
+              <div className="wide">
+                <table>
+                  <thead>
+                    <tr>
+                      {["Model", "Requests", "Input", "Cached", "Output"].map(
+                        (x) => (
+                          <th scope="col" key={x}>
+                            {x}
+                          </th>
+                        ),
+                      )}
+                      {sum.cost != null && <th scope="col">Cost</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {models.map((r) => (
+                      <tr key={r.provider + r.model}>
+                        <th scope="row">
+                          <i className={"swatch c-" + series(r)} />
+                          {r.model || "Account default"}
+                          <small>{label(r.provider)}</small>
+                        </th>
+                        <td>{count(r.requests)}</td>
+                        <td>{count(r.input)}</td>
+                        <td>{count(r.cached)}</td>
+                        <td>{count(r.output)}</td>
+                        {sum.cost != null && (
+                          <td>{r.cost == null ? "—" : money(r.cost)}</td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        )}
+        {!!report.limits.length && (
+          <section>
+            <h2>Plan limits</h2>
+            {report.limits.map((l) => (
+              <div className="limit" key={l.provider + l.kind}>
+                <span>
+                  {label(l.provider)} ·{" "}
+                  {kinds[l.kind] || l.kind.replaceAll("_", " ")}
+                </span>
+                <div className="bar" aria-hidden="true">
+                  <i
+                    className={
+                      l.status === "allowed" ? "c-" + l.provider : "c-warning"
+                    }
+                    style={{ width: Math.min(1, l.used || 0) * 100 + "%" }}
+                  />
+                </div>
+                <small>
+                  {[
+                    l.used != null && percent(l.used) + " used",
+                    (l.status !== "allowed" || l.used == null) &&
+                      (states[l.status] || l.status),
+                    l.resets &&
+                      "resets " +
+                        new Date(l.resets * 1000).toLocaleString([], {
+                          weekday: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              </div>
+            ))}
+          </section>
+        )}
+        <p className="muted">
+          Counts come from each provider's own reports. Input includes cached
+          tokens. A dash means the provider reported nothing. Only counts and
+          times are stored, on this PC.
+        </p>
+      </div>
+    </div>
+  );
+}

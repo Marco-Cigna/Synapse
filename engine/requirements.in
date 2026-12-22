@@ -1,0 +1,5 @@
+# Direct dependencies. requirements.txt pins the full set with hashes.
+langchain
+langchain-openai
+langgraph
+pydantic>=2

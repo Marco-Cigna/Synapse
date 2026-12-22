@@ -1,0 +1,109 @@
+# Integration
+
+[Overview](../README.md) · [Roadmap](ROADMAP.md) · [Context and usage](CONTEXT.md) · [Example settings](profiles/local.example.json) · [Settings schema](profiles/settings.schema.json) · [Event schema](profiles/event.schema.json)
+
+## How the parts fit
+
+```
+Desktop window (Tauri, React)
+   │  JSON lines over a private pipe
+Engine (Python, LangChain, LangGraph)
+   ├─ llama-server.exe on 127.0.0.1    local models
+   ├─ codex, claude or agy             only after you allow it
+   └─ synapse.sqlite                   conversations, settings, token counts
+```
+
+The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
+
+There is no automatic choice between models and no fallback to the cloud. The provider shown beside the message box handles the next message.
+
+## Settings
+
+**Settings → Model profiles** edits a draft. **Test locally** sends a fixed sum through it. **Save profile** validates it and stores a new revision, and a running request keeps the revision it started with. **Load previous revision** brings back the last one.
+
+| Setting | Default | Takes effect |
+|---|---|---|
+| Model file, backend, GPU layers, CPU threads, context window, flash attention, KV cache, prompt cache | Automatic layers and threads, 8,192 tokens | Next local request. The model reloads. |
+| Max output, temperature, top P, minimum P, seed | 1,024 tokens, 0.3 | Next local request |
+| Reasoning, beside the message box | Off | That message only. No reload. |
+| Local instructions | Empty | Every local request. Never sent to a CLI. |
+| Compact long conversations automatically | On | Next local request |
+| CLI switch, model, context window | Off, account default | Next request to that CLI |
+
+Limits that protect the PC: 180 seconds to the first token, 60 seconds for a stalled reply, 160 seconds to load, and a stop when free memory falls below 2,100 MiB or an eighth of the total, whichever is smaller. Batch sizes are fixed at 128 and 64 for now.
+
+[profiles.py](../engine/profiles.py) adds rules the schema cannot express, such as leaving room for the prompt and requiring distinct names.
+
+## Local models
+
+A model is any GGUF file on a local drive. The engine reads the file you choose and never searches the drive or downloads a model.
+
+**Vulkan** and **CUDA** are two folders that each hold a llama.cpp build with `llama-server.exe`. Vulkan suits most graphics cards. For CUDA, unpack the matching `llama-…-bin-win-cuda` and `cudart` archives from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) into one folder. The engine only checks that `llama-server.exe` is there, so a CPU, ROCm or SYCL build also works in either folder. Synapse is tested with build b13529.
+
+## CLIs
+
+Turn on **Allow cloud providers**, then the CLI you want. Turning it off again disables all three. Sign in with the CLI itself in your own terminal. **Check sign-in** runs its status command and shows whether requests use a plan or API billing. It sends no prompt.
+
+| | Codex | Claude Code | Antigravity |
+|---|---|---|---|
+| Sign-in check | `codex login status` | `claude auth status --json` | `agy login --status` |
+| How it runs | `codex exec`, read-only sandbox, no saved session, your config and rules ignored | `claude -p`, restricted mode, no tools, no MCP servers, no saved session | ACP over stdio in its sandbox, no MCP servers, permission requests refused |
+
+Synapse looks for each program on `PATH`, then in the usual per-user install folders. It starts the native `.exe` only, because npm's `.cmd` shims would pass text through the Windows command line.
+
+Each request runs in an empty temporary folder. The CLI receives basic Windows variables plus proxy, certificate and CLI folder settings. API keys in environment variables are left out.
+
+The confirmation shows the exact text. Earlier turns are left out unless you include them. Permission lasts for one request by default, or for a conversation or project until you exit, save settings or revoke it from the model name at the top right.
+
+All three adapters have been tested with offline examples. [Live account checks](ROADMAP.md#next) are still pending.
+
+### Using a subscription
+
+You can sign in to a CLI with your own plan or with an API key. You do that in the CLI, and Synapse never reads the sign-in or its tokens. It starts the unmodified program and shows each request first. Position on 22 December 2026:
+
+| Provider | Position |
+|---|---|
+| Anthropic | Approved this use, as confirmed by the maintainer. General terms: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). |
+| Google | Section 6 of the [Antigravity terms](https://antigravity.google/terms) permits running unmodified Antigravity in a third-party interface over the Agent Client Protocol, which is what Synapse does. |
+| OpenAI | We found no rule about apps that start an installed Codex. OpenAI [recommends API keys](https://learn.chatgpt.com/docs/auth) for automated jobs. |
+
+Your own agreement with the provider applies, and terms change. Use your own account and do not share it.
+
+## Tasks and patch review
+
+- A task starts from a message or from **New task**, and runs only when you select **Run task**. After a restart, unfinished tasks are marked as interrupted and are not repeated.
+- Checking a patch creates a detached worktree from the last commit. Uncommitted changes in your checkout are not part of it. Text patches up to 300 KB are accepted, without binaries, symlinks or submodules.
+- You choose the test suite and confirm before it runs: Gradle, Python `unittest` or `npm test`. The reviewed files must be unchanged afterwards. A Python run must find at least one test.
+- Approval belongs to one version of the patch. A second confirmation commits it to a new `synapse/…` branch. Your current branch stays checked out.
+- Worktrees stay in the data folder. Remove one with `git worktree remove` when you no longer need it.
+
+## Folders on this PC
+
+The defaults suit most PCs. To change them, copy [machine.example.json](profiles/machine.example.json) to `synapse.local.json` in the repository and run the installer again. Every key is optional.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `install` | Program folder | `%LOCALAPPDATA%\Programs\Synapse` |
+| `data` | Conversations, settings and worktrees | `%LOCALAPPDATA%\app.synapse.workspace\data` |
+| `python` | Python 3.12 that already has the packages | An environment inside the program folder |
+| `runtimes.vulkan`, `runtimes.cuda` | llama.cpp folders | `%LOCALAPPDATA%\app.synapse.workspace\runtime\…` |
+| `cli.codex`, `cli.claude`, `cli.antigravity` | Full path to a CLI | Found automatically |
+| `env` | Variables for the build only. `PATH` is added in front of yours. | None |
+
+The installer writes the keys the app needs to `synapse.json` beside `Synapse.exe`.
+
+## Messages between the window and the engine
+
+Each request is one JSON line with an `id` and an `op`. The engine answers with events that carry the same `id` and a rising `seq`.
+
+| `op` | Purpose |
+|---|---|
+| `init`, `status` | Workspace, settings, llama.cpp folders, loaded model |
+| `save` | Changed conversations, projects and tasks, in one transaction |
+| `settings`, `previous` | Save a revision, read the one before |
+| `generate`, `compact`, `cancel`, `unload` | Reply, make room, stop, free memory |
+| `usage` | Token counts for a number of `days` or one `thread` |
+| `probe` | CLI sign-in |
+| `pick`, `files`, `preview`, `test`, `apply` | File dialog, source files, patch review |
+
+`phase`, `text` and `context` events report progress. `done`, `stopped` and `error` end a request. Those three carry `usage`, `context` and `seconds` for a reply, so a stopped or failed request is still counted.
