@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: Synapse version or commit
-      description: For a source build, run `git rev-parse --short HEAD` in your checkout. Enter “unknown” if unsure.
+      description: The version is under **Settings → About & updates**. For a source build, also run `git rev-parse --short HEAD` in your checkout. Enter “unknown” if unsure.
     validations:
       required: true
   - type: input

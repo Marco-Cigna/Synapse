@@ -38,7 +38,7 @@ Limits that protect the PC: 180 seconds to the first token, 60 seconds for a sta
 
 A model is any GGUF file on a local drive. The engine reads the file you choose and never searches the drive or downloads a model.
 
-**Vulkan** and **CUDA** are two folders that each hold a llama.cpp build with `llama-server.exe`. Vulkan suits most graphics cards. For CUDA, unpack the matching `llama-…-bin-win-cuda` and `cudart` archives from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) into one folder. The engine only checks that `llama-server.exe` is there, so a CPU, ROCm or SYCL build also works in either folder. Synapse is tested with build b13529.
+**Vulkan** and **CUDA** are two folders that each hold a llama.cpp build with `llama-server.exe`. Vulkan suits most graphics cards and comes with the installer. For CUDA, unpack the matching `llama-…-bin-win-cuda` and `cudart` archives from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) into one folder. The engine only checks that `llama-server.exe` is there, so a CPU, ROCm or SYCL build also works in either folder. Synapse is tested with build b13529.
 
 ## CLIs
 
@@ -100,18 +100,21 @@ Your own agreement with the provider applies, and terms change. Use your own acc
 
 ## Folders on this PC
 
-The defaults suit most PCs. To change them, copy [machine.example.json](profiles/machine.example.json) to `synapse.local.json` in the repository and run the installer again. Every key is optional.
+The defaults suit most PCs. To change them, start from [machine.example.json](profiles/machine.example.json) and keep the keys you need. Every key is optional.
+
+- **With the installer**, choose the program folder while installing. Save the other keys as `synapse.json` beside `synapse.exe` and restart Synapse. Updates keep that file.
+- **From source**, save the file as `synapse.local.json` in the repository, which Git ignores, and run `tools\install.ps1` again. It writes the keys the app needs to `synapse.json`.
 
 | Key | Meaning | Default |
 |---|---|---|
-| `install` | Program folder | `%LOCALAPPDATA%\Programs\Synapse` |
+| `install` | Program folder, from source only | `%LOCALAPPDATA%\Programs\Synapse` |
 | `data` | Conversations, settings and worktrees | `%LOCALAPPDATA%\app.synapse.workspace\data` |
-| `python` | Python 3.12 that already has the packages | An environment inside the program folder |
-| `runtimes.vulkan`, `runtimes.cuda` | llama.cpp folders | `%LOCALAPPDATA%\app.synapse.workspace\runtime\…` |
+| `python` | Python 3.12 that already has the packages | The one from the installer, or an environment in the program folder |
+| `runtimes.vulkan`, `runtimes.cuda` | llama.cpp folders | The Vulkan build from the installer, otherwise `%LOCALAPPDATA%\app.synapse.workspace\runtime\…` |
 | `cli.codex`, `cli.claude`, `cli.antigravity` | Full path to a CLI | Found automatically |
 | `env` | Variables for the build only. `PATH` is added in front of yours. | None |
 
-The installer writes the keys the app needs to `synapse.json` beside `Synapse.exe`.
+The installer uses `%LOCALAPPDATA%\Synapse`, so it does not replace a version you built from source. Both open the same data, one at a time.
 
 ## Messages between the window and the engine
 

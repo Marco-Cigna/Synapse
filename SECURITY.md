@@ -12,13 +12,15 @@
 - A CLI runs in an empty temporary folder with a reduced environment. API keys in environment variables are not passed on. Synapse stores no keys or passwords.
 - Patches are applied in a separate Git worktree. Your checked-out branch is not changed and nothing is pushed.
 - A deleted conversation is removed from the database file, not only from the list. [What deletion covers](docs/DATA.md#delete).
-- The installer verifies checksums for Python packages and for the llama.cpp download.
+- Every download that goes into a build is pinned to a checksum: Python, its packages, llama.cpp, the interface packages and the Rust crates.
+- Synapse looks for an update only when you ask. It installs one only if the file was signed with the project's update key for exactly that version. An older or changed installer is refused.
 
 ## What it does not protect
 
 - **Project tests are not sandboxed.** They run with your Windows permissions. A worktree separates files, not access.
 - **Git settings of a project can run programs,** for example content filters. Synapse turns off hooks, but only open repositories you trust.
 - **Stored data is not encrypted.** Anyone who can read your Windows profile can read your conversations.
+- **The program folder belongs to your account.** The installer needs no administrator, so other programs that run as you can change Synapse.
 - **CLIs follow their own rules** for tools, storage and data retention.
 - **Model files are parsed by native code.** Download them from sources you trust.
 - **Approval is a safety step for the user, not a barrier.** Another program running as you could start the engine itself or change its files.

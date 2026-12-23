@@ -15,11 +15,21 @@ A Windows desktop workspace for AI models that run on your own PC. Chat privatel
 - **Your data.** Export or delete conversations, projects and usage records. Updating keeps them, and so does going back.
 - **Tasks and review.** Turns a message into a task, checks a patch in a separate Git worktree, runs your tests and commits an approved change to a new local branch. Nothing is pushed.
 
-Synapse 0.1 runs on Windows and installs from source. See the [roadmap](docs/ROADMAP.md) for progress towards a Windows installer and other upcoming work.
+Synapse runs on Windows. The [changelog](CHANGELOG.md) lists what is new, and the [roadmap](docs/ROADMAP.md) what comes next.
 
 ## Install
 
-You need 64-bit Windows 11, or Windows 10 with the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/), and:
+You need 64-bit Windows 11 or 10.
+
+### With the installer
+
+The first installer has not been published yet. Until then, install [from source](#from-source).
+
+Download the file that ends in `-setup.exe` from the [releases page](https://github.com/Marco-Cigna/Synapse/releases) and open it. It brings Python and llama.cpp for NVIDIA, AMD and Intel graphics, so only a model is missing. It installs for your Windows account and needs no administrator.
+
+### From source
+
+You need the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 includes, and:
 
 - [Git](https://git-scm.com/download/win)
 - [Node.js](https://nodejs.org) 24 or later
@@ -50,19 +60,30 @@ GPU layers and CPU threads are chosen automatically. To free the memory again, c
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+M | Choose a model |
 | Esc | Stop the reply |
+| Ctrl+Plus, Ctrl+Minus | Larger, smaller |
 | `/context`, `/compact`, `/usage` | See the window, make room, see token usage |
 
 ## Your data
 
-Everything is stored in `%LOCALAPPDATA%\app.synapse.workspace\data` as plain text: conversations, settings, token counts, patches and test output. To back it up, close Synapse and copy that folder. You can [export or delete](docs/DATA.md) a conversation, a project or the usage record in the app. There is no telemetry. Synapse only contacts the internet through a CLI you enabled, or when the installer downloads its parts.
+Everything is stored in `%LOCALAPPDATA%\app.synapse.workspace\data` as plain text: conversations, settings, token counts, patches and test output. To back it up, close Synapse and copy that folder. You can [export or delete](docs/DATA.md) a conversation, a project or the usage record in the app.
+
+Synapse has no telemetry. It contacts the internet only through a CLI you enabled and when you check for an update. Building from source also downloads packages. The window is drawn by Microsoft WebView2, which [sends Microsoft some diagnostic data about itself](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy). The optional part of it follows your Windows setting.
 
 Running a project's tests runs its code with your Windows permissions. Only do that for projects and patches you trust. [SECURITY.md](SECURITY.md) explains the limits.
 
-## Update, move or roll back
+## Update, go back or uninstall
 
-Run the install command again to update. Close Synapse first. The program you had before is kept in the `previous` folder. [Your data stays](docs/DATA.md#update-or-go-back) when you update and when you go back.
+[Your data stays](docs/DATA.md#update-or-go-back) in every case, unless you ask for its deletion.
 
-To use other folders, copy [machine.example.json](docs/profiles/machine.example.json) to `synapse.local.json`, keep the lines you need and run the installer again. Git ignores that file.
+| | With the installer | From source |
+|---|---|---|
+| Update | **Settings → About & updates → Check for updates** | Update your clone, close Synapse and run the install command again |
+| Go back | Run the installer of an earlier version | Use the copy in the `previous` folder |
+| Uninstall | **Installed apps** in the Windows settings. **Delete the application data** also removes your conversations. | Delete the program folder and the shortcut |
+
+An update downloads and installs only when you say so, and only if its signature is right.
+
+To keep the program, data or models in [other folders](docs/INTEGRATION.md#folders-on-this-pc), use a small settings file.
 
 ## Contribute
 

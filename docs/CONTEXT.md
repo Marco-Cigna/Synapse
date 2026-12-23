@@ -78,7 +78,7 @@ Input always includes cached tokens. A count that a provider does not report is 
 - When Claude Code reports cumulative usage for a reused process, Synapse subtracts the previous totals before recording the reply.
 - Plan limits do not come with replies. Opening **Usage** [asks each enabled CLI](INTEGRATION.md#clis) for them, at most once a minute. This takes a few seconds and sends no prompt. It needs a sign-in with a plan, Claude Code 2.1.273 or later and Antigravity 1.5.22 or later. If a check fails, the last known figures stay until their limit resets.
 - Cost is an estimate made by the CLI. Your bill comes from the provider.
-- The adapters have handled live usage events. Independent checks against provider account statements are still pending.
+- CLI counts come from the CLI, which gets them from its provider. On 23 December 2026, the counts of three live Codex replies matched the totals in Codex's own log. An independent check is still missing. OpenAI reports a daily total for the whole account, so it needs a time when nothing else uses that account. Claude Code and Antigravity report only the share of the plan that is used.
 
 Select **Include earlier turns** below your draft to share earlier exchanges and compacted notes for that message. The option resets after sending or switching providers. With [Keep warm](INTEGRATION.md#keeping-a-cli-ready) enabled, Claude Code can continue a matching conversation in memory if you select the option before you start typing. Messages without that selection always start with fresh context.
 

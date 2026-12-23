@@ -35,7 +35,7 @@ Synapse then rewrites the database, so no earlier wording stays in the file, and
 
 ## Update or go back
 
-An update keeps your data, and so does going back to an earlier version.
+An update keeps your data, and so does going back to an earlier version. To go back, run the earlier installer. If it asks, both of its choices keep your data.
 
 The database has a version number. When a new Synapse needs to change the database, it first copies it to `synapse.previous.sqlite`. The change then happens completely or not at all, so an interrupted update leaves the database as it was.
 
@@ -48,6 +48,10 @@ The database has a version number. When a new Synapse needs to change the databa
 In the last case you can install the newer version again, or go back to the earlier copy: close Synapse and replace `synapse.sqlite` with `synapse.previous.sqlite`. What you saved after the update is then missing.
 
 Every change is [tested in both directions](../tools/rollback.py) against each earlier release. Synapse 0.1 has one limit. It refuses to start while **Keep warm** is on, so turn that off before you go back to 0.1.
+
+## Uninstall
+
+Uninstalling removes the program and keeps your data. If you select **Delete the application data**, `%LOCALAPPDATA%\app.synapse.workspace` goes as well, with your conversations and the llama.cpp builds in it. A data folder in another place is never removed. Delete it yourself.
 
 ## Changing what is stored
 

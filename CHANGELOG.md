@@ -1,0 +1,18 @@
+# Changes
+
+## 0.2.0
+
+Not released yet.
+
+- A Windows installer that includes Python and llama.cpp.
+- Updates from inside the app, when you ask for them.
+- Export and delete conversations, projects and usage records.
+- Your data stays when you update and when you go back to an older version.
+- CLI replies appear while they are written. **Keep warm** gets a CLI ready while you type.
+- Plan limits of Codex, Claude Code and Antigravity on the Usage page.
+- Everything works with the keyboard, in Windows contrast themes and at 200% scaling. Screen readers hear names, places and changes.
+- Ctrl+Plus and Ctrl+Minus change the size of the whole window.
+
+## 0.1.0
+
+- The first public version, installed from source.

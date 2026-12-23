@@ -59,9 +59,10 @@ npm run test:ui
 rustfmt --check --edition 2021 src-tauri/src/main.rs
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 cd ..\..
+.venv\Scripts\python tools\notices.py
 ```
 
-The tests need no model, graphics card or account. They never contact a provider. `npm run test:ui` opens the built interface in a hidden Microsoft Edge window, with the real engine and temporary data. If you changed a schema, review and commit the regenerated files. The [Windows workflow](.github/workflows/checks.yml) checks that they match the code.
+The tests need no model, graphics card or account. They never contact a provider. `npm run test:ui` opens the built interface in a hidden Microsoft Edge window, with the real engine and temporary data. It also checks the keyboard, the screen reader tree, contrast themes and 200% scaling. If you changed a schema, review and commit the regenerated files. The [Windows workflow](.github/workflows/checks.yml) checks that they match the code.
 
 To run the desktop window from the source tree, build the interface and start a debug build:
 
@@ -73,6 +74,8 @@ cargo run --manifest-path src-tauri\Cargo.toml
 
 It uses `.venv` at the top of the repository and the same data folder as an installed Synapse. To keep them apart, create `synapse.local.json` with a different `data` folder. Git ignores that file.
 
+To build the Windows installer, run `python tools/package.py`. After changing the installer, updates or the desktop window, run `python tools/rehearse.py` as well. It installs, updates and removes two test versions beside your own Synapse. Allow 5 GB of disk space. The first run downloads Python and llama.cpp. [Releasing](docs/RELEASING.md) describes the rest.
+
 ## Where things are
 
 | Path | Contents |
@@ -81,7 +84,9 @@ It uses `.venv` at the top of the repository and the same data folder as an inst
 | `apps/desktop/src-tauri` | Desktop window. It starts the engine and passes messages. |
 | `engine` | Python worker: models, context, usage, CLIs, patch review |
 | `docs/profiles` | Settings and event schemas. Refresh them with `python tools/schemas.py`. |
-| `tools` | Installer, benchmark and rollback check |
+| `apps/desktop/tests` | `ui` uses the interface in a browser. `installer` uses the installed app. |
+| `tools` | Building and rehearsing the installer, installing from source, licences, benchmark and rollback check |
+| `tools/licences` | Licences of included parts that do not bring their own |
 
 ## Rules
 
@@ -91,6 +96,8 @@ It uses `.venv` at the top of the repository and the same data folder as an inst
 - **Works on other PCs.** Defaults must not assume a graphics card, a drive letter or an installed CLI.
 - Python is formatted with `ruff format`, TypeScript and CSS with Prettier, Rust with `rustfmt`.
 - After changing what is stored, [add a database step](docs/DATA.md#changing-what-is-stored) and run `python tools/rollback.py`. It opens the same data with this version and with each earlier release, in both directions.
+- **Everyone can use it.** Each control works with the keyboard, has a name for screen readers and shows its focus. Never use colour alone to say something.
+- A new dependency needs a licence text. `python tools/notices.py` stops if one is missing.
 - After changing `engine/requirements.in`, regenerate `requirements.txt` with the command at the top of that file.
 
 Contributions are released under the project's [MIT licence](LICENSE).
