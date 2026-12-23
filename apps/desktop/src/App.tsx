@@ -397,6 +397,11 @@ function Desktop({ data }: { data: Init }) {
           provider: id,
           rev,
           thread: tid,
+          project: o.thread.project,
+          currentText:
+            id === "claude" && cfg.cli[id].keepWarm && o.share
+              ? o.text
+              : undefined,
           reasoning: think,
           messages: outgoing,
           notes: external ? undefined : o.thread.summary?.text,

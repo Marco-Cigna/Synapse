@@ -64,6 +64,7 @@ class Local(Strict):
 
 class CLI(Strict):
     enabled: bool = False
+    keepWarm: bool = False
     model: str = Field(
         default="", max_length=96, pattern=r"^([a-zA-Z0-9][a-zA-Z0-9_.:/-]*)?$"
     )

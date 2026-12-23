@@ -41,12 +41,17 @@ class CliProcess:
                         creationflags=subprocess.CREATE_NO_WINDOW,
                         timeout=6,
                     )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
                 finally:
                     if p.poll() is None:
                         p.kill()
                     p.wait(3)
         finally:
-            p.stdin.close()
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
             p.stdout.close()
 
     def collect(self):
@@ -85,6 +90,20 @@ class CliProcess:
             self.process.stdin.write(prompt + "\n")
             self.process.stdin.close()
             yield from self.receive(cancel)
+
+    def claude_turn(self, prompt, cancel):
+        if cancel.is_set():
+            return
+        self.deadline = time.monotonic() + self.first_timeout
+        message = {"type": "user", "message": {"role": "user", "content": prompt}}
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+        for event in self.receive(cancel):
+            yield event
+            if event.get("type") == "result":
+                return
+        if not cancel.is_set():
+            raise ValueError("Claude Code stopped before completing the turn.")
 
     def rpc(self, **fields):
         self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **fields}) + "\n")

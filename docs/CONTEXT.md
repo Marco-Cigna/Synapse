@@ -69,17 +69,17 @@ Input always includes cached tokens. A count that a provider does not report is 
 |---|---|---|---|---|
 | Input, cached, output | Yes | Yes | Yes | When its version sends them |
 | Reasoning tokens | Calculated from hidden output | Yes | When reported | When its version sends them |
-| Context in use | Exact | Only for turns without tool calls | Yes | Yes |
-| Window size | Yes | No. Set it in Settings. | Yes | Yes |
+| Context in use | Exact | Latest call when reported, otherwise single-call turns only | Yes | Yes |
+| Window size | Yes | When reported in warm mode, otherwise set it in Settings | Yes | Yes |
 | Cost | None | No | Estimate | When reported in US dollars |
 | Plan limits | None | No | Yes | No |
 
-- Codex adds up every model call in a turn. That total is right for usage but larger than the context after a tool call, so the context is left blank.
-- Codex sends no usage for a turn that fails.
+- Codex adds up every model call in a turn. In warm mode Synapse uses the latest usage snapshot for the turn and the last model call for context. In one-shot mode the context is left blank after a tool call.
+- When Claude Code reports cumulative usage for a reused process, Synapse subtracts the previous totals before recording the reply.
 - Cost is an estimate made by the CLI. Your bill comes from the provider.
-- The CLI figures were checked against each provider's published format using recorded examples. They have not yet been compared with a live account.
+- The adapters have handled live usage events. Independent checks against provider account statements are still pending.
 
-A CLI request starts a new session each time. To carry a conversation over, select **Include earlier turns** below your draft. This sends earlier exchanges and any compacted notes with that message only. The option resets after sending or switching providers.
+Select **Include earlier turns** below your draft to share earlier exchanges and compacted notes for that message. The option resets after sending or switching providers. With [Keep warm](INTEGRATION.md#keeping-a-cli-ready) enabled, Claude Code can continue a matching conversation in memory. Messages without that selection always start with fresh context.
 
 ## What is stored
 

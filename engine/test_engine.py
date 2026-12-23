@@ -78,6 +78,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.cfg.models["local"].path, "")
         self.assertEqual(profiles.Local(label="Big", threads=64).threads, 64)
 
+    def test_old_profiles_stay_one_shot_and_warm_mode_is_per_provider(self):
+        data = self.cfg.model_dump()
+        for cli in data["cli"].values():
+            del cli["keepWarm"]
+        old = profiles.Settings.model_validate(data)
+        self.assertFalse(any(cli.keepWarm for cli in old.cli.values()))
+        old.localOnly = False
+        old.cli["codex"].enabled = old.cli["codex"].keepWarm = True
+        with patch.object(agents.sessions, "clear") as clear:
+            self.call("settings", rev=1, settings=old.model_dump())
+            clear.assert_called_once()
+        saved = self.call("init")["settings"]["cli"]
+        self.assertTrue(saved["codex"]["keepWarm"])
+        self.assertFalse(saved["claude"]["keepWarm"])
+
     def test_cli_requires_enabled_profile_and_one_prompt(self):
         events = []
 

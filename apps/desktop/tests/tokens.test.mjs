@@ -14,6 +14,9 @@ import {
 } from "../src/tokens.ts";
 
 test("CLI timings preserve zero and omit milestones a stopped turn never reached", () => {
+  assert.deepEqual(cliTimings({ reusedMs: 54 }), [
+    { name: "CLI reused", elapsed: "54 ms" },
+  ]);
   assert.deepEqual(cliTimings({ signInMs: 0, launchedMs: 1200 }), [
     { name: "Sign-in checked", elapsed: "0 ms" },
     { name: "CLI launched", elapsed: "1,200 ms" },

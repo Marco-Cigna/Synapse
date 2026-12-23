@@ -142,6 +142,7 @@ export function cliTimings(t: NonNullable<Message["cliTiming"]>) {
   const rows: [string, number | undefined][] = [
     ["Sign-in checked", t.signInMs],
     ["CLI launched", t.launchedMs],
+    ["CLI reused", t.reusedMs],
     ["First CLI event", t.firstEventMs],
     ["First reply text", t.firstTextMs],
     ["Text received by desktop", t.receivedMs],

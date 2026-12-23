@@ -47,17 +47,27 @@ Turn on **Allow local CLIs**, then enable the CLI you want. Turning off **Allow 
 | | Codex | Claude Code | Antigravity |
 |---|---|---|---|
 | Sign-in check | `codex login status` | `claude auth status --json` | `agy login --status` |
-| How it runs | `codex exec`, read-only sandbox, no saved session, your config and rules ignored | `claude -p`, restricted mode, no tools, no MCP servers, no saved session | ACP over stdio in its sandbox, no MCP servers, permission requests refused |
+| Default | `codex exec`, read-only sandbox, no saved session, your config and rules ignored | `claude -p`, restricted mode, no tools, no MCP servers, no saved session | ACP over stdio in its sandbox, no MCP servers, permission requests refused |
 
 Synapse looks for each program on `PATH`, then in the usual per-user install folders. It starts the native `.exe` only, because npm's `.cmd` shims would pass text through the Windows command line.
 
-Each request runs in an empty temporary folder. The CLI receives basic Windows variables plus proxy, certificate and CLI folder settings. API keys in environment variables are left out.
+Each CLI process starts in an empty temporary folder. The CLI receives basic Windows variables plus proxy, certificate and CLI folder settings. API keys in environment variables are left out.
 
 **Local CLI** means Synapse starts the command-line tool installed on your PC. Its provider processes the prompt remotely. **Send** and **Run task** pass the message or task brief directly to the enabled CLI without a confirmation dialog. To include earlier replies and compacted notes, select **Include earlier turns** below the draft for that message.
 
 Expand the duration beside a CLI reply to see [sign-in, startup and response times](PERFORMANCE.md#local-cli-response-times). Version detection runs only during **Check sign-in** in Settings.
 
-All three adapters have been tested with offline examples. [Live account checks](ROADMAP.md#next) are still pending.
+### Keeping a CLI ready
+
+In **Settings**, select the CLI, turn on **Keep warm** and save the profile. The switch defaults to off for each provider. Synapse still checks sign-in before each request. Expand the duration to see **CLI launched** or **CLI reused**.
+
+- **Codex** streams text through [app-server](https://developers.openai.com/codex/app-server/) over standard input and output. This mode reads Codex settings. Synapse disables hooks and plugins and requests a new ephemeral read-only thread in a separate folder for each message.
+- **Claude Code** uses [streaming JSON](https://code.claude.com/docs/en/cli-reference). It reuses the conversation only when **Include earlier turns** is selected for this message and the shared history matches the conversation in memory. Otherwise it starts a fresh process with the selected context.
+- **Antigravity** opens a [new ACP session](https://agentclientprotocol.com/protocol/session-setup) in a separate folder for every message, even when it reuses the process.
+
+Synapse keeps at most one idle CLI. Sending to another project, conversation or provider replaces it. **Workspace defaults & memory → Unload after** sets the idle limit. Saving settings, cancelling a run or closing the app also releases the process. If a CLI exits between turns, the next message starts a new process. If it fails during a turn, check the partial reply before retrying. Synapse never resends a failed prompt automatically.
+
+All three adapters have streamed live replies. Comparing usage totals with account statements remains a [separate check](ROADMAP.md#next).
 
 ### Using a subscription
 

@@ -9,6 +9,11 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "keepWarm": {
+          "default": false,
+          "title": "Keepwarm",
+          "type": "boolean"
+        },
         "model": {
           "default": "",
           "maxLength": 96,

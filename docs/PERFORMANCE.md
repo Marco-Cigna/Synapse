@@ -50,11 +50,12 @@ Expand the duration beside a new CLI reply to see how long each step took to rea
 |---|---|
 | Sign-in checked | The CLI returned its account status |
 | CLI launched | Synapse prepared the temporary folder and started the process |
+| CLI reused | Synapse selected a compatible running process and rechecked sign-in |
 | First CLI event | The engine read the first JSON event, which may be setup information |
 | First reply text | The engine received the first non-blank answer text. Codex may deliver a whole message at once |
 | Text received by desktop | The window received that text, before rendering |
 
-The first four times start when the engine begins the CLI request. The last starts when the window dispatches it. Stopped and failed requests show only the steps they reached. Older messages may have only a total duration.
+Each reply shows either **CLI launched** or **CLI reused**. Engine timings start when the engine begins the CLI request. The desktop timing starts when the window dispatches it. Stopped and failed requests show only the steps they reached. Older messages may have only a total duration.
 
 For an authorised comparison, keep the CLI version, model, prompt and history setting fixed. Record each run separately. Use a rendering trace to measure when text appears on screen.
 

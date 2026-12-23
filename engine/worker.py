@@ -79,6 +79,7 @@ def generate(req, cfg, send):
         job = job_of(req)
         send("phase", label="Starting runner")
         if name in cfg.models:
+            agents.sessions.clear()
             runtime.generate(cfg.models[name], cfg, job, stats, send, stop)
         elif job["manual"]:
             raise ValueError("Compacting needs a local model.")
@@ -87,7 +88,21 @@ def generate(req, cfg, send):
                 raise ValueError("A CLI request requires a single prompt")
             send("phase", label="Waiting for " + name)
             prompt = job["messages"][0]["content"]
-            agents.run_cli(name, cfg.cli[name], prompt, cfg, stats, send, stop)
+            project, thread = req.get("project"), req.get("thread")
+            scope = None
+            if all(isinstance(key, str) and key for key in (project, thread)):
+                scope = (project, thread, req.get("rev"))
+            agents.run_cli(
+                name,
+                cfg.cli[name],
+                prompt,
+                cfg,
+                stats,
+                send,
+                stop,
+                scope=scope,
+                current=req.get("currentText"),
+            )
         else:
             raise ValueError("Provider not enabled")
         status = "stopped" if stop.is_set() else "done"
@@ -147,7 +162,9 @@ def request(req, db, send):
             },
         }
     if op == "settings":
-        return update(db, req["rev"], req["settings"])
+        saved = update(db, req["rev"], req["settings"])
+        agents.sessions.clear()
+        return saved
     if op == "previous":
         item = db.execute(
             "SELECT payload FROM profiles WHERE rev=?", (rev - 1,)
@@ -185,6 +202,7 @@ def request(req, db, send):
     if busy:
         raise ValueError("Finish the active run first.")
     if op == "unload":
+        agents.sessions.clear()
         runtime.stop()
         return {}
     if op in ("generate", "compact"):
@@ -229,6 +247,7 @@ def main():
     def maintain():
         while True:
             time.sleep(8)
+            agents.sessions.clear(expired_only=True)
             if not running or not running.is_alive():
                 runtime.maintenance()
 
@@ -254,6 +273,7 @@ def main():
         runtime.stop()
         if running:
             running.join(2)
+        agents.sessions.clear()
         db.close()
 
 

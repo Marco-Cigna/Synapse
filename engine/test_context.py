@@ -292,14 +292,16 @@ class LedgerTests(unittest.TestCase):
                 model="Test", input=10, cached=4, output=5, context={"used": 15}
             )
 
-        def cloud(name, profile, prompt, cfg, stats, send, cancel):
+        def cloud(name, profile, prompt, cfg, stats, send, cancel, *, scope, current):
+            self.assertIsNone(scope)
+            self.assertIsNone(current)
             stats.update(model="big", input=100, output=20, cost=0.5)
             stats["limits"] = {"five_hour": ("five_hour", "allowed", 0.3, None)}
 
         kind, data = self.generate("local", local)
         self.assertEqual((kind, data["context"]["used"]), ("done", 15))
         self.assertEqual(data["usage"]["cached"], 4)
-        self.generate("claude", cloud)
+        self.assertEqual(self.generate("claude", cloud)[0], "done")
         total = self.report(thread="t1")
         self.assertEqual((total["requests"], total["input"]), (2, 110))
         report = self.report(days=7)

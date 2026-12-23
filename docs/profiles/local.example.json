@@ -23,16 +23,19 @@
   "cli": {
     "codex": {
       "enabled": false,
+      "keepWarm": false,
       "model": "",
       "window": 0
     },
     "claude": {
       "enabled": false,
+      "keepWarm": false,
       "model": "",
       "window": 0
     },
     "antigravity": {
       "enabled": false,
+      "keepWarm": false,
       "model": "",
       "window": 0
     }

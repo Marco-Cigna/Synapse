@@ -288,6 +288,23 @@ export function SettingsView({
                   onChange={(e) => cliEdit({ enabled: e.target.checked })}
                 />
               </label>
+              <label>
+                Keep warm
+                <input
+                  type="checkbox"
+                  checked={!!cli.keepWarm}
+                  disabled={draft.localOnly || !cli.enabled}
+                  onChange={(e) => cliEdit({ keepWarm: e.target.checked })}
+                />
+              </label>
+              <p className="muted">
+                {id === "claude"
+                  ? "Claude Code reuses a process only when you include earlier turns and the history matches."
+                  : id === "codex"
+                    ? "Stream replies through Codex app-server. It reads your Codex settings and opens a fresh read-only thread per message."
+                    : "Start a fresh Antigravity session for each message in the same process."}{" "}
+                Idle processes close after {draft.idleMinutes} min.
+              </p>
               {id !== "antigravity" && (
                 <label>
                   CLI model

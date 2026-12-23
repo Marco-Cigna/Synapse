@@ -22,7 +22,10 @@ export type Settings = {
   version: number;
   default: string;
   models: Record<string, Profile>;
-  cli: Record<string, { enabled: boolean; model: string; window: number }>;
+  cli: Record<
+    string,
+    { enabled: boolean; keepWarm?: boolean; model: string; window: number }
+  >;
   localOnly: boolean;
   autoCompact: boolean;
   instructions: string;
@@ -74,6 +77,7 @@ export type Message = {
   cliTiming?: {
     signInMs?: number;
     launchedMs?: number;
+    reusedMs?: number;
     firstEventMs?: number;
     firstTextMs?: number;
     receivedMs?: number;
