@@ -43,6 +43,8 @@ jobs:
           npm run build
           npm test
           npm run test:ui
+      - name: Licences
+        run: python tools/notices.py
       - name: Desktop
         working-directory: apps/desktop/src-tauri
         run: |
