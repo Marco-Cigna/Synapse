@@ -23,7 +23,10 @@ Thumbs.db
 
 # Keep runtime data, credentials and models out of Git
 *.key
+*.key.pub
 *.pem
+*.pfx
+*.p12
 *.gguf
 *.safetensors
 *.sqlite*

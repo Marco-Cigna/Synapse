@@ -1,0 +1,90 @@
+# docs/RELEASING.md explains how to use this.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # Rehearses and builds, but publishes nothing.
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rehearse:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: python tools/rehearse.py
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check that this version is ready
+        if: github.ref_type == 'tag'
+        run: python tools/sign.py --check "${GITHUB_REF_NAME#v}"
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: python tools/package.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  # The update key is only used here, where nothing is built.
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [rehearse, build]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+        working-directory: apps/desktop
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: installer
+      - name: Sign the update
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: python tools/sign.py installer/*-setup.exe
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: "1"
+        run: |
+          python -c "import json; print(json.load(open('installer/latest.json'))['notes'])" > notes.md
+          gh release create "$GITHUB_REF_NAME" installer/* --draft --verify-tag \
+            --title "Synapse ${GITHUB_REF_NAME#v}" --notes-file notes.md

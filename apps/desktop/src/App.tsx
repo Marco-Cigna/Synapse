@@ -44,6 +44,7 @@ import {
   type Thread,
   type Workspace,
 } from "./state";
+import { About, useUpdate } from "./About";
 import { Agents, Dialog, Form } from "./Overlay";
 import { compactor, ContextDialog } from "./ContextView";
 import { DataDialog } from "./DataView";
@@ -146,7 +147,9 @@ function Desktop({ data }: { data: Init }) {
   const lock = useRef(false),
     saves = useRef<Promise<unknown>>(Promise.resolve()),
     committed = useRef<Workspace | null>(null),
+    newest = useRef(ws),
     drawn = useRef(0);
+  newest.current = ws;
   const thread = ws.threads.find((t) => t.id === ws.current)!,
     project = ws.projects.find((p) => p.id === thread.project)!;
   const list = useMemo(() => {
@@ -328,6 +331,10 @@ function Desktop({ data }: { data: Init }) {
     saves.current = result.catch(() => {});
     return result;
   }
+  const newer = useUpdate(async () => {
+    await saves.current;
+    if (committed.current !== newest.current) await commit(newest.current);
+  });
   useEffect(() => {
     if (ws === committed.current) return;
     commit(ws).then(
@@ -906,7 +913,9 @@ function Desktop({ data }: { data: Init }) {
             save={save}
             unload={unload}
             notify={notify}
-          />
+          >
+            <About update={newer} busy={busy} />
+          </SettingsView>
         )}
         {page === "Usage" && (
           <UsageView

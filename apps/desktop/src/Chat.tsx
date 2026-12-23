@@ -37,7 +37,7 @@ import {
 export function Mark() {
   return <img src="/mark.png" alt="" className="mark" />;
 }
-const Rich = memo(function Rich({ text }: { text: string }) {
+export const Rich = memo(function Rich({ text }: { text: string }) {
   return (
     <div className="rich">
       {text.split("```").map((x, i) =>

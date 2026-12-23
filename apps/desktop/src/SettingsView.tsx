@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, RotateCcw, FolderOpen, Plus, Shield } from "lucide-react";
 import {
   pick,
@@ -24,6 +24,7 @@ type Props = {
   busy: boolean;
   unload: () => void;
   notify: (s: Note) => void;
+  children: ReactNode;
 };
 export function SettingsView({
   cfg,
@@ -35,6 +36,7 @@ export function SettingsView({
   busy,
   unload,
   notify,
+  children,
 }: Props) {
   const [draft, set] = useState(() => structuredClone(cfg)),
     [id, select] = useState(initial),
@@ -430,6 +432,7 @@ export function SettingsView({
             </button>
           </section>
         </details>
+        {children}
         {info && (
           <p className="note" role="status">
             {info}

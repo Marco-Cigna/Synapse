@@ -8,13 +8,18 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::Mutex,
     thread,
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_updater::{Update, UpdaterExt};
 struct Worker {
     child: Child,
     input: ChildStdin,
 }
 struct Bridge(Mutex<Option<Worker>>);
+/// The update that was found, and its installer once it is downloaded.
+#[derive(Default)]
+struct Found(Mutex<Option<(Update, Vec<u8>)>>);
 /// This PC's folders, from an optional file beside the app. Every key has a default.
 fn machine(file: &Path) -> Result<Value, String> {
     match fs::read_to_string(file) {
@@ -138,8 +143,120 @@ async fn pick(
     };
     choice.map(|file| file.path().to_path_buf())
 }
+/// Only an installer built with an update key can check the next one.
+fn updates(config: &tauri::Config) -> bool {
+    let updater = config.plugins.0.get("updater");
+    updater.is_some_and(|u| u["pubkey"].as_str().is_some_and(|key| !key.is_empty()))
+}
+fn notices() -> Option<PathBuf> {
+    let file = home().ok()?.join(r"engine\NOTICES.txt");
+    file.is_file().then_some(file)
+}
+#[tauri::command]
+fn about(app: AppHandle) -> Value {
+    json!({
+        "version": app.package_info().version.to_string(),
+        "updates": updates(app.config()),
+        "notices": notices().is_some(),
+    })
+}
+#[tauri::command]
+fn show_notices() -> Result<(), String> {
+    let file = notices().ok_or("The notices are missing. Install Synapse again.")?;
+    Command::new("explorer.exe")
+        .arg(file)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+/// Looks for a newer version. Runs only when the user asks for it.
+#[tauri::command]
+async fn find_update(app: AppHandle) -> Result<Option<Value>, String> {
+    if !updates(app.config()) {
+        return Err("This copy of Synapse cannot update itself.".into());
+    }
+    let closing = app.clone();
+    let updater = app
+        .updater_builder()
+        .timeout(Duration::from_secs(20))
+        // The download may take long, but it may not stand still.
+        .configure_client(|client| client.read_timeout(Duration::from_secs(20)))
+        .on_before_exit(move || {
+            finish(&closing);
+            closing.cleanup_before_exit();
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("The check for updates failed. {e}"))?;
+    let answer = update
+        .as_ref()
+        .map(|u| json!({"version": u.version, "notes": u.body}));
+    *app.state::<Found>().0.lock().map_err(|e| e.to_string())? = update.map(|u| (u, vec![]));
+    Ok(answer)
+}
+/// Downloads the installer and checks its signature. Reports the percentage received.
+#[tauri::command]
+async fn fetch_update(app: AppHandle) -> Result<(), String> {
+    let found = app.state::<Found>();
+    let update = match &*found.0.lock().map_err(|e| e.to_string())? {
+        Some((update, _)) => update.clone(),
+        None => return Err("Check for updates first.".into()),
+    };
+    let (mut received, mut shown) = (0, 0);
+    let installer = update
+        .download(
+            |size, total| {
+                received += size;
+                let share = total.map_or(0, |total| received * 100 / (total as usize).max(1));
+                if share > shown {
+                    shown = share;
+                    let _ = app.emit("update", share);
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("The download failed. {e}"))?;
+    *found.0.lock().map_err(|e| e.to_string())? = Some((update, installer));
+    Ok(())
+}
+/// Closes Synapse and starts the installer, which opens the new version afterwards.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let found = app.state::<Found>();
+    let ready = found.0.lock().map_err(|e| e.to_string())?.clone();
+    match ready {
+        Some((update, installer)) if !installer.is_empty() => {
+            tauri::async_runtime::spawn_blocking(move || update.install(installer))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("The installer did not start. {e}"))
+        }
+        _ => Err("Download the update first.".into()),
+    }
+}
+/// The engine stops when its input closes, and stops everything it started.
+fn finish(app: &AppHandle) {
+    if let Ok(mut slot) = app.state::<Bridge>().0.lock() {
+        if let Some(Worker { mut child, input }) = slot.take() {
+            drop(input);
+            for _ in 0..40 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 fn main() {
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -147,24 +264,25 @@ fn main() {
             }
         }))
         .manage(Bridge(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![request, pick])
-        .build(tauri::generate_context!())
+        .manage(Found::default())
+        .invoke_handler(tauri::generate_handler![
+            request,
+            pick,
+            about,
+            show_notices,
+            find_update,
+            fetch_update,
+            install_update
+        ]);
+    if updates(context.config()) {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
+        .build(context)
         .expect("Synapse startup failed")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Ok(mut slot) = app.state::<Bridge>().0.lock() {
-                    if let Some(Worker { mut child, input }) = slot.take() {
-                        drop(input);
-                        for _ in 0..40 {
-                            if matches!(child.try_wait(), Ok(Some(_))) {
-                                return;
-                            }
-                            thread::sleep(std::time::Duration::from_millis(100));
-                        }
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                }
+                finish(app);
             }
         });
 }

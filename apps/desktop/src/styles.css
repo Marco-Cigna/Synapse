@@ -1128,7 +1128,8 @@ summary {
 .settings > details[open] > summary {
   margin-bottom: 4px;
 }
-.settings section > button {
+.settings section > button,
+.about > * {
   margin: 12px 0;
 }
 .settings footer {
@@ -1153,6 +1154,10 @@ summary {
 }
 .note svg {
   margin-top: 2px;
+}
+progress {
+  flex: 1;
+  height: 6px;
 }
 .tabs {
   display: flex;
