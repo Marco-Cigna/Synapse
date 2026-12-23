@@ -40,6 +40,7 @@ Stopping a reply takes effect at the next token and keeps the model loaded. The 
 
 - Interface size: 95 kB of JavaScript and 5 kB of CSS, both gzip. Sample data is a separate 3 kB file that only the browser preview loads.
 - The native release created and then reopened a local workspace. The SQLite file modification time stayed unchanged on restart. A second launch retained one app instance. No tracked children remained after exit.
+- The engine loads LangGraph in the background once the window has opened. This took 1.5 to 2.5 s and added 46 MiB to its memory. A message sent before it finishes waits for the rest.
 - A 12-second idle sample with the local model unloaded averaged 0.033% total CPU across the host, Python and WebView process tree. This short check does not establish the five-minute CPU, memory or write budgets.
 
 ## Local CLI response times

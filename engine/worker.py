@@ -27,7 +27,7 @@ from profiles import (
     sync,
 )
 from inference import Runtime
-import agents, review, usage
+import agents, review, usage, workflow
 from pydantic import ValidationError
 
 write_lock = threading.Lock()
@@ -63,6 +63,7 @@ def job_of(req):
     ):
         raise ValueError("Invalid chat request")
     return {
+        "provider": req.get("provider"),
         "messages": history,
         "notes": notes,
         "think": bool(req.get("reasoning")),
@@ -71,40 +72,33 @@ def job_of(req):
     }
 
 
+def scope_of(req):
+    """A CLI process is only reused in one conversation and settings revision."""
+    keys = req.get("project"), req.get("thread")
+    if all(isinstance(key, str) and key for key in keys):
+        return (*keys, req.get("rev"))
+
+
 def generate(req, cfg, send):
     began = time.perf_counter()
     # The runner fills stats as it goes, so a stopped or failed turn still counts.
     name, stats, extra = req.get("provider"), {}, {}
     try:
-        job = job_of(req)
+        state = job_of(req)
         send("phase", label="Starting runner")
-        if name in cfg.models:
-            agents.sessions.clear()
-            runtime.generate(cfg.models[name], cfg, job, stats, send, stop)
-        elif job["manual"]:
-            raise ValueError("Compacting needs a local model.")
-        elif name in cfg.cli and cfg.cli[name].enabled and not cfg.localOnly:
-            if len(job["messages"]) != 1:
-                raise ValueError("A CLI request requires a single prompt")
-            send("phase", label="Waiting for " + name)
-            prompt = job["messages"][0]["content"]
-            project, thread = req.get("project"), req.get("thread")
-            scope = None
-            if all(isinstance(key, str) and key for key in (project, thread)):
-                scope = (project, thread, req.get("rev"))
-            agents.run_cli(
-                name,
-                cfg.cli[name],
-                prompt,
+        workflow.graph().invoke(
+            state,
+            context=workflow.Run(
                 cfg,
+                runtime,
                 stats,
                 send,
                 stop,
-                scope=scope,
+                scope=scope_of(req),
                 current=req.get("currentText"),
-            )
-        else:
-            raise ValueError("Provider not enabled")
+                began=began,
+            ),
+        )
         status = "stopped" if stop.is_set() else "done"
     except Exception as e:
         status = "stopped" if stop.is_set() else "error"
@@ -260,6 +254,8 @@ def main():
                 result = request(req, db, send)
                 if result is not None:
                     send("done", **result)
+                if req.get("op") == "init":
+                    threading.Thread(target=workflow.graph, daemon=True).start()
             except ValidationError as e:
                 issue = e.errors()[0]
                 send(

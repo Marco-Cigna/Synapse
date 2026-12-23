@@ -5,10 +5,11 @@ import tempfile
 import threading
 import types
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-import agents, context, inference, profiles, usage, worker
+import agents, context, inference, profiles, usage, worker, workflow
 
 
 def words(n, name="word"):
@@ -187,12 +188,18 @@ class ContextTests(unittest.TestCase):
         runtime.stop, runtime.call = stop, Server().call
         for key in ("window", "trained", "base", "key"):
             setattr(runtime, key, getattr(Server, key))
-        m = profiles.Local(label="Test", context=1024, output=200)
-        job = dict(
-            messages=self.chat(10), notes="", manual=False, think=False, focus=""
+        cfg.models["local"] = profiles.Local(label="Test", context=1024, output=200)
+        state = dict(
+            provider="local",
+            messages=self.chat(10),
+            notes="",
+            manual=False,
+            think=False,
+            focus="",
         )
+        run = workflow.Run(cfg, runtime, {}, send, cancel or threading.Event())
         with patch("langchain.chat_models.init_chat_model", model):
-            runtime.generate(m, cfg, job, {}, send, cancel or threading.Event())
+            workflow.graph().invoke(state, context=run)
 
     def test_stop_keeps_the_model_loaded(self):
         stops, cancel = [], threading.Event()
@@ -275,9 +282,16 @@ class LedgerTests(unittest.TestCase):
             **req,
         )
         events = []
+
+        @contextmanager
+        def local(state, job):
+            yield types.SimpleNamespace(
+                fit=lambda _: None, answer=lambda _: run(job.stats)
+            )
+
         with (
             patch.object(worker, "DATA", self.root),
-            patch.object(worker.runtime, "generate", run),
+            patch.object(workflow, "local", local),
             patch.object(agents, "run_cli", run),
         ):
             worker.generate(req, cfg, lambda kind, **d: events.append((kind, d)))
@@ -287,12 +301,12 @@ class LedgerTests(unittest.TestCase):
         return worker.request({"op": "usage", **req}, self.db, None)
 
     def test_ledger(self):
-        def local(m, cfg, job, stats, send, cancel):
+        def local(stats):
             stats.update(
                 model="Test", input=10, cached=4, output=5, context={"used": 15}
             )
 
-        def cloud(name, profile, prompt, cfg, stats, send, cancel, *, scope, current):
+        def cloud(name, profile, prompt, cfg, stats, *_, scope, current, began):
             self.assertIsNone(scope)
             self.assertIsNone(current)
             stats.update(model="big", input=100, output=20, cost=0.5)
@@ -312,11 +326,11 @@ class LedgerTests(unittest.TestCase):
         self.assertNotIn("hi", str(self.db.execute("SELECT * FROM usage").fetchall()))
 
     def test_failures_count_and_setup_errors_do_not(self):
-        def fails(m, cfg, job, stats, send, cancel):
+        def fails(stats):
             stats.update(model="Test", input=10)
             raise RuntimeError(inference.SLOW)
 
-        def missing(m, cfg, job, stats, send, cancel):
+        def missing(stats):
             raise ValueError("Choose a model file")
 
         kind, data = self.generate("local", fails)
@@ -325,7 +339,7 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.report(thread="t1")["requests"], 1)
 
     def test_ledger_failure_keeps_the_reply(self):
-        def local(m, cfg, job, stats, send, cancel):
+        def local(stats):
             stats["model"] = "Test"
 
         with patch.object(usage, "record", side_effect=sqlite3.OperationalError):

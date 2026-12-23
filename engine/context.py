@@ -2,7 +2,6 @@
 
 import time
 from contextlib import closing
-from typing import TypedDict
 from usage import add
 
 MARGIN = 32  # Tokens kept free for small template differences.
@@ -14,12 +13,6 @@ COMPACT = """<conversation>
 </conversation>
 
 Write notes so that this conversation can continue from them alone. Record what was said about goals, constraints, decisions, names, exact values, file paths, errors, finished work and open questions. Leave out anything that was not said. One fact per line, at most {words} words. Write only the notes.{focus}"""
-
-
-class State(TypedDict):
-    messages: list
-    notes: str
-    size: int
 
 
 def assemble(cfg, msgs, notes):

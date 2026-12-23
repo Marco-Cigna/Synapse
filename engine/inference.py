@@ -1,7 +1,7 @@
 import os, subprocess, threading, time, json, socket, secrets, ctypes, struct
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import Request, build_opener, ProxyHandler
-from context import State, Turn
 from profiles import RUNTIMES
 
 
@@ -195,12 +195,9 @@ class Runtime:
             self.stop()
             raise
 
-    def generate(self, m, cfg, job, stats, send, cancel):
-        from langgraph.graph import StateGraph, START, END
-
-        self.load(m, send, cancel)
-        self.idle = cfg.idleMinutes * 60
-        turn = Turn(self, m, cfg, job, stats, send, cancel)
+    @contextmanager
+    def watch(self, turn):
+        """Unload the model if memory runs out, a deadline passes or a stop is ignored."""
         failed = []
         done = threading.Event()
 
@@ -213,28 +210,18 @@ class Runtime:
                     return
                 # A stopped reply ends at its next token and keeps the model loaded.
                 # Unload only when the server is too busy to notice.
-                if cancel.is_set() and not done.wait(3):
+                if turn.cancel.is_set() and not done.wait(3):
                     self.stop()
                     return
 
         monitor = threading.Thread(target=guard, daemon=True)
         monitor.start()
         try:
-            graph = StateGraph(State)
-            graph.add_node("fit", turn.fit)
-            graph.add_node("answer", turn.answer)
-            graph.add_edge(START, "fit")
-            graph.add_conditional_edges(
-                "fit", lambda _: END if job["manual"] else "answer"
-            )
-            graph.add_edge("answer", END)
-            graph.compile().invoke(
-                {"messages": job["messages"], "notes": job["notes"], "size": 0}
-            )
+            yield
         except Exception as e:
             if failed:
                 raise RuntimeError(failed[0]) from None
-            if cancel.is_set():
+            if turn.cancel.is_set():
                 raise InterruptedError() from None
             if isinstance(e, ValueError):
                 raise

@@ -268,11 +268,22 @@ def read_usage(name, e, stats):
 
 
 def run_cli(
-    name, profile, prompt, cfg, stats, send, cancel, *, scope=None, current=None
+    name,
+    profile,
+    prompt,
+    cfg,
+    stats,
+    send,
+    cancel,
+    *,
+    scope=None,
+    current=None,
+    began=None,
 ):
+    """Send one message and stream its reply, which is also returned."""
     if cancel.is_set():
-        return
-    began = time.perf_counter()
+        return ""
+    began = began or time.perf_counter()
     timing = stats["cliTiming"] = {}
 
     def mark(key):
@@ -290,7 +301,7 @@ def run_cli(
         if cancel.is_set():
             if slot.process:
                 slot.process.available = False
-            return
+            return ""
         stats["model"] = profile.model
         reused = slot.process is not None
         if not reused:
@@ -308,7 +319,7 @@ def run_cli(
                 if name == "claude" and key:
                     command.extend(["--input-format", "stream-json"])
             if cancel.is_set():
-                return
+                return ""
             slot.process = slot.enter_context(
                 CliProcess(command, root, cleanenv(NETWORK), cfg.firstToken)
             )
@@ -357,3 +368,4 @@ def run_cli(
                     "used": stats["used"],
                     "window": stats.get("window") or profile.window,
                 }
+        return "".join(reply)
