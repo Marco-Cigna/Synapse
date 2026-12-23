@@ -203,7 +203,7 @@ export function Chat(p: ChatProps) {
               <h1>Set up a local model</h1>
               <p className="muted">
                 {!runtime?.ready
-                  ? "Synapse runs models with llama.cpp, which is not installed yet. Run the installer with -GetRuntime, or unpack a build into this folder and restart Synapse."
+                  ? "Synapse runs models with llama.cpp, which is missing. Unpack a build into this folder and restart Synapse."
                   : "Choose a GGUF model file. Local messages stay on this PC."}
               </p>
               {!runtime?.ready && (

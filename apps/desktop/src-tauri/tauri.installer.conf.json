@@ -1,0 +1,18 @@
+{
+  "build": { "beforeBuildCommand": null },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Synapse contributors",
+    "copyright": "Copyright (c) 2026 Synapse contributors",
+    "homepage": "https://github.com/Marco-Cigna/Synapse",
+    "resources": { "target/package/engine/": "engine/" },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "installer.nsh"
+      }
+    }
+  }
+}

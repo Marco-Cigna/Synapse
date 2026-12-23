@@ -116,9 +116,10 @@ $app | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$destination\synapse.
 $runtime = if ($machine.runtimes.vulkan) { $machine.runtimes.vulkan } else { Join-Path $appData 'runtime\vulkan' }
 if (!(Test-Path -LiteralPath "$runtime\llama-server.exe")) {
     if ($GetRuntime) {
-        $zip = Join-Path $env:TEMP 'synapse-llama-b13529.zip'
-        Invoke-WebRequest -UseBasicParsing -OutFile $zip -Uri 'https://github.com/ggml-org/llama.cpp/releases/download/b13529/llama-b13529-bin-win-vulkan-x64.zip'
-        if ((Get-FileHash $zip).Hash -ne '74178d48d1178938448d2645e90a6becfa1af6cb9c2091a4a5296234f0ec308c') {
+        $source = (Get-Content -LiteralPath "$PSScriptRoot\downloads.json" -Raw | ConvertFrom-Json).llama
+        $zip = Join-Path $env:TEMP 'synapse-llama.zip'
+        Invoke-WebRequest -UseBasicParsing -OutFile $zip -Uri $source.url
+        if ((Get-FileHash $zip).Hash -ne $source.sha256) {
             throw 'The llama.cpp download does not match its published checksum.'
         }
         Expand-Archive -LiteralPath $zip -DestinationPath $runtime

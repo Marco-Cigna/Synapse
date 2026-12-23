@@ -1,6 +1,5 @@
 {
   "productName": "Synapse",
-  "version": "0.1.0",
   "identifier": "app.synapse.workspace",
   "build": {
     "frontendDist": "../dist/client",

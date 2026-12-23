@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def machine():
-    """This PC's folders. The installer writes them to synapse.json beside the app."""
+    """This PC's folders, from an optional synapse.json beside the app."""
     source = os.environ.get("SYNAPSE_CONFIG")
     return json.loads(Path(source).read_text("utf-8-sig")) if source else {}
 
@@ -16,10 +16,18 @@ def machine():
 MACHINE = machine()
 HOME = Path(os.environ["LOCALAPPDATA"]) / "app.synapse.workspace"
 DATA = Path(MACHINE.get("data") or HOME / "data")
-RUNTIMES = {
-    name: Path(MACHINE.get("runtimes", {}).get(name) or HOME / "runtime" / name)
-    for name in ("vulkan", "cuda")
-}
+
+
+def llama(name):
+    """The llama.cpp folder chosen for this PC, the installer's or the user's."""
+    chosen = MACHINE.get("runtimes", {}).get(name)
+    bundled = Path(__file__).resolve().parent / "runtime" / name
+    if chosen or bundled.is_dir():
+        return Path(chosen or bundled)
+    return HOME / "runtime" / name
+
+
+RUNTIMES = {name: llama(name) for name in ("vulkan", "cuda")}
 
 
 class Strict(BaseModel):

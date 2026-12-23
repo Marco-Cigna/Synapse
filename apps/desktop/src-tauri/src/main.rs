@@ -9,13 +9,13 @@ use std::{
     sync::Mutex,
     thread,
 };
-use tauri::{Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 struct Worker {
     child: Child,
     input: ChildStdin,
 }
 struct Bridge(Mutex<Option<Worker>>);
-/// This PC's folders, written by the installer. Every key has a default.
+/// This PC's folders, from an optional file beside the app. Every key has a default.
 fn machine(file: &Path) -> Result<Value, String> {
     match fs::read_to_string(file) {
         Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}'))
@@ -24,9 +24,12 @@ fn machine(file: &Path) -> Result<Value, String> {
         Err(e) => Err(format!("Cannot read {}: {e}", file.display())),
     }
 }
-fn launch(app: tauri::AppHandle) -> Result<Worker, String> {
+fn home() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let home = exe.parent().ok_or("Install folder missing")?.to_path_buf();
+    Ok(exe.parent().ok_or("Install folder missing")?.to_path_buf())
+}
+fn launch(app: AppHandle) -> Result<Worker, String> {
+    let home = home()?;
     let config = home.join("synapse.json");
     // Only a development build may run the checkout it was compiled from.
     #[cfg(debug_assertions)]
@@ -40,15 +43,20 @@ fn launch(app: tauri::AppHandle) -> Result<Worker, String> {
     if !worker.is_file() {
         return Err("The engine folder is missing. Install Synapse again.".into());
     }
-    let python = machine(&config)?["python"]
-        .as_str()
-        .map_or_else(|| home.join(r".venv\Scripts\python.exe"), PathBuf::from);
+    // The Windows installer brings its own Python. A build from source makes a .venv.
+    let bundled = home.join(r"engine\python\python.exe");
+    let python = match machine(&config)?["python"].as_str() {
+        Some(chosen) => PathBuf::from(chosen),
+        None if bundled.is_file() => bundled,
+        None => home.join(r".venv\Scripts\python.exe"),
+    };
     let mut command = Command::new(&python);
     command
         .args(["-I", "-u", "-X", "utf8"])
         .arg(worker)
         .current_dir(&home)
         .env_remove("SYNAPSE_CONFIG")
+        .env("SYNAPSE_VERSION", app.package_info().version.to_string())
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -84,7 +92,7 @@ fn launch(app: tauri::AppHandle) -> Result<Worker, String> {
     Ok(Worker { child, input })
 }
 #[tauri::command]
-async fn request(app: tauri::AppHandle, message: Value) -> Result<(), String> {
+async fn request(app: AppHandle, message: Value) -> Result<(), String> {
     let line = message.to_string();
     if line.len() > 16 * 1024 * 1024 {
         return Err(

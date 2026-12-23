@@ -1,0 +1,10 @@
+{
+  "python": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "sha256": "51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da"
+  },
+  "llama": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13529/llama-b13529-bin-win-vulkan-x64.zip",
+    "sha256": "74178d48d1178938448d2645e90a6becfa1af6cb9c2091a4a5296234f0ec308c"
+  }
+}

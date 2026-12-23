@@ -1,3 +1,4 @@
+import os
 import time
 
 
@@ -39,7 +40,7 @@ def request(process, cancel, method, **params):
 
 
 def connect(process, cancel):
-    hello = {"name": "synapse", "version": "0.1.0"}
+    hello = {"name": "synapse", "version": os.environ.get("SYNAPSE_VERSION", "dev")}
     request(process, cancel, "initialize", clientInfo=hello)
     if not cancel.is_set():
         process.rpc(method="initialized")
