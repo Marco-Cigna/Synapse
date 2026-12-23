@@ -151,6 +151,11 @@ export const providerKind = (viaCli: boolean) =>
   viaCli ? "Local CLI" : "Local model";
 export const nameOf = (cfg: Settings, id: string) =>
   providerNames[id] || cfg.models[id]?.label || "Choose model";
+/** Such as "Codex · Local CLI". A new model is called "Local model" already. */
+export const titleOf = (cfg: Settings, id: string) =>
+  [...new Set([nameOf(cfg, id), providerKind(!!cfg.cli[id])])].join(" · ");
+/** What a short message at the bottom says. A fault stays until it is dismissed. */
+export type Note = string | Error;
 export const statuses = [
   "In review",
   "Running",
@@ -224,15 +229,19 @@ export const fileName = (title: string) =>
     .slice(0, 60)
     .replace(/^[ .]+|[ .]+$/g, "") || "Synapse";
 const windowsOnly = "Available in the Windows app only.";
+/** Runs a command of the desktop shell. */
+export async function call<T = void>(name: string, args = {}): Promise<T> {
+  if (!native) throw Error(windowsOnly);
+  return invoke<T>(name, args).catch((e) => {
+    throw Error(String(e));
+  });
+}
 /** Shows a Windows file dialog. Nothing comes back when it is closed. */
-export async function pick(options: {
+export const pick = (options: {
   folder?: boolean;
   save?: string;
   kinds?: [name: string, extension: string][];
-}): Promise<string | null> {
-  if (!native) throw Error(windowsOnly);
-  return invoke("pick", { folder: false, kinds: [], ...options });
-}
+}) => call<string | null>("pick", { folder: false, kinds: [], ...options });
 const pending = new Map<
   string,
   {

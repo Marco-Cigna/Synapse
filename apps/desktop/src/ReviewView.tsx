@@ -9,7 +9,8 @@ import {
   MessageSquare,
   ShieldCheck,
 } from "lucide-react";
-import { request, type Task, type Review, native } from "./state";
+import { request, type Note, type Task, type Review, native } from "./state";
+import { listbox } from "./Overlay";
 
 /** Start with the suite that suits the changed files. */
 const suiteFor = (patch: string) =>
@@ -30,7 +31,7 @@ export function ReviewView({
   save: (r: Review) => void;
   back: () => void;
   feedback: (s: string) => void;
-  notify: (s: string) => void;
+  notify: (s: Note) => void;
 }) {
   const r = task.review!,
     [suite, setSuite] = useState(() => suiteFor(r.patch)),
@@ -38,9 +39,15 @@ export function ReviewView({
     [busy, setBusy] = useState(false),
     [line, setLine] = useState(""),
     [note, setNote] = useState("");
-  const rows = r.patch.split("\n");
+  const rows = r.patch.split("\n"),
+    files: { name: string; rows: { row: number; text: string }[] }[] = [];
+  rows.forEach((text, i) => {
+    if (text.startsWith("diff --git"))
+      files.push({ name: text.split(" b/").pop()!, rows: [] });
+    else files.at(-1)?.rows.push({ row: i + 1, text });
+  });
   let idx = 0,
-    file = "";
+    entry = 0;
   async function operation() {
     setBusy(true);
     try {
@@ -59,7 +66,7 @@ export function ReviewView({
           approved: false,
           check: "Test failed or interrupted",
         });
-      notify((e as Error).message);
+      notify(e as Error);
     } finally {
       setBusy(false);
       setConfirm("");
@@ -95,43 +102,47 @@ export function ReviewView({
             }
           </span>
         </p>
-        <div className="diff">
-          {rows.map((x, i) => {
-            if (x.startsWith("+++ ")) file = x.slice(4);
-            if (x.startsWith("@@"))
-              idx = Number(x.match(/\+(\d+)/)?.[1] || 1) - 1;
-            const delta = x[0] === "+" ? "add" : x[0] === "-" ? "del" : "";
-            if (x.startsWith("diff --git"))
-              return (
-                <div key={i} className="filename">
-                  <FileCode2 />
-                  {x.split(" b/").pop()}
-                </div>
-              );
-            if (/^(index |--- |\+\+\+ )/.test(x)) return null;
-            const number = x.startsWith("@@")
-              ? ""
-              : x.startsWith("-")
-                ? "−"
-                : ++idx;
-            const target = file + " · diff row " + (i + 1);
-            return (
-              <button
-                key={i}
-                title="Comment on this line"
-                className={
-                  "diffrow " + delta + (line === target ? " active" : "")
-                }
-                onClick={() => setLine(target)}
-              >
-                <span>{number}</span>
-                <code>{x}</code>
-              </button>
-            );
-          })}
+        <div
+          className="diff"
+          {...listbox}
+          aria-label="Changed lines. Choose one to comment on it."
+        >
+          {files.map(({ name, rows }) => (
+            <div role="group" aria-label={name} key={name}>
+              <div className="filename" role="presentation">
+                <FileCode2 />
+                {name}
+              </div>
+              {rows.map(({ row, text: x }) => {
+                if (x.startsWith("@@"))
+                  idx = Number(x.match(/\+(\d+)/)?.[1] || 1) - 1;
+                if (/^(index |--- |\+\+\+ )/.test(x)) return null;
+                const delta = x[0] === "+" ? "add" : x[0] === "-" ? "del" : "",
+                  number = x.startsWith("@@")
+                    ? ""
+                    : x.startsWith("-")
+                      ? "−"
+                      : ++idx,
+                  target = name + " · diff row " + row;
+                return (
+                  <button
+                    key={row}
+                    role="option"
+                    aria-selected={line === target}
+                    tabIndex={entry++ ? -1 : 0}
+                    className={"diffrow " + delta}
+                    onClick={() => setLine(target)}
+                  >
+                    <span>{number}</span>
+                    <code>{x}</code>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </div>
       </div>
-      <aside className="inspector scroll">
+      <aside className="inspector scroll" aria-label="Review">
         <h2>Review</h2>
         <p>{task.brief}</p>
         <h3>Verification</h3>
@@ -185,9 +196,14 @@ export function ReviewView({
           </p>
         )}
         <h3>Feedback</h3>
-        {line && <button onClick={() => setLine("")}>{line} ×</button>}
+        {line && (
+          <button aria-label={"Remove " + line} onClick={() => setLine("")}>
+            {line} ×
+          </button>
+        )}
         <textarea
           rows={4}
+          aria-label="Feedback"
           placeholder="Select a line or leave general feedback…"
           value={note}
           onChange={(e) => setNote(e.target.value)}

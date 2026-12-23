@@ -14,14 +14,10 @@ import {
   Monitor,
   MessageSquare,
 } from "lucide-react";
-import {
-  statuses,
-  nameOf,
-  providerKind,
-  type Task,
-  type Settings,
-} from "./state";
-export function Status({ s }: { s: string }) {
+import { statuses, nameOf, titleOf, type Task, type Settings } from "./state";
+import { listbox } from "./Overlay";
+/** `named` is for places that do not also show the status in words. */
+export function Status({ s, named }: { s: string; named?: boolean }) {
   const Icon =
     s === "Queued"
       ? CircleDashed
@@ -34,7 +30,12 @@ export function Status({ s }: { s: string }) {
             : s === "Interrupted"
               ? Pause
               : XCircle;
-  return <Icon className={"s-" + s.split(" ")[0]} />;
+  return (
+    <Icon
+      className={"s-" + s.split(" ")[0]}
+      {...(named && { role: "img", "aria-label": s })}
+    />
+  );
 }
 export function Tasks({
   list,
@@ -70,7 +71,12 @@ export function Tasks({
   stop: () => void;
 }) {
   const [filter, set] = useState(false),
-    shown = list.filter((t) => !filter || t.status === "In review");
+    shown = statuses.flatMap((s) =>
+      list.filter(
+        (t) => t.status === s && (!filter || t.status === "In review"),
+      ),
+    ),
+    entry = task && shown.includes(task) ? task : shown[0];
   return (
     <div className="tasks page">
       <header className="between">
@@ -110,33 +116,39 @@ export function Tasks({
                 : "No tasks yet. Create a task or turn a message into one."}
             </p>
           )}
-          {statuses.map((status) => {
-            const rows = shown.filter((t) => t.status === status);
-            return rows.length ? (
-              <section key={status}>
-                <h3>
-                  {status} <small>{rows.length}</small>
-                </h3>
-                {rows.map((t) => (
-                  <button
-                    key={t.id}
-                    className={"row " + (task?.id === t.id ? "selected" : "")}
-                    onClick={() => choose(t)}
-                  >
-                    <Status s={status} />
-                    <div>
-                      <strong>{t.title}</strong>
-                      <small>{t.id}</small>
-                    </div>
-                    <small>{nameOf(cfg, t.assignee)}</small>
-                  </button>
-                ))}
-              </section>
-            ) : null;
-          })}
+          <div {...listbox} aria-label="Tasks">
+            {statuses.map((status) => {
+              const rows = shown.filter((t) => t.status === status);
+              return rows.length ? (
+                <div role="group" aria-label={status} key={status}>
+                  <h3 role="presentation">
+                    {status} <small>{rows.length}</small>
+                  </h3>
+                  {rows.map((t) => (
+                    <button
+                      key={t.id}
+                      role="option"
+                      aria-selected={task === t}
+                      tabIndex={t === entry ? 0 : -1}
+                      className="row"
+                      onClick={() => choose(t)}
+                      onFocus={() => choose(t)}
+                    >
+                      <Status s={status} />
+                      <div>
+                        <strong>{t.title}</strong>
+                        <small>{t.id}</small>
+                      </div>
+                      <small>{nameOf(cfg, t.assignee)}</small>
+                    </button>
+                  ))}
+                </div>
+              ) : null;
+            })}
+          </div>
         </div>
         {task && shown.includes(task) && (
-          <aside className="inspector scroll">
+          <aside className="inspector scroll" aria-label="Selected task">
             <small>{task.id}</small>
             <h2>{task.title}</h2>
             <p className="line">
@@ -160,7 +172,7 @@ export function Tasks({
                         !!cfg.cli[x] && (cfg.localOnly || !cfg.cli[x].enabled)
                       }
                     >
-                      {nameOf(cfg, x)} · {providerKind(!!cfg.cli[x])}
+                      {titleOf(cfg, x)}
                     </option>
                   ),
                 )}

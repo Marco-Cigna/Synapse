@@ -1,4 +1,4 @@
-# Synapse visual review · 22 December 2026
+# Synapse visual review · 23 December 2026
 
 <!-- final result: passed -->
 **The browser preview passed visual review.** These screenshots show the production build with sample data. The desktop window was checked separately.
@@ -23,6 +23,19 @@
 - The daily chart works with the mouse and the arrow keys, and has a table with the same figures.
 - Chart colours pass checks for contrast on the panel colour and for separation with common colour blindness.
 
+## Checked on every change
+
+[access.test.mjs](tests/ui/access.test.mjs) covers these with sample data:
+
+| Check | How |
+|---|---|
+| Automatic WCAG 2.2 AA rules | axe-core on six pages and six dialogs |
+| 200% scaling | The same pages at the space that a full screen window has on a 1920 × 1080 and a 1366 × 768 screen, plus a window 320 px wide. Every control can be brought into view. |
+| Keyboard | Tab reaches each control once and shows where it is. A search, a task and a review work without a mouse. The focus returns when a dialog closes. |
+| Screen reader | Names, roles, headings and announcements in the browser's accessibility tree |
+| Contrast themes | What is chosen still has an outline |
+
 ## Still to do
 
-Screen reader audit, 200% display scaling, and typing speed in a very long conversation.
+- Listen to the key workflows with Narrator and NVDA. The accessibility tree shows what a screen reader receives, not how it sounds.
+- Typing speed in a very long conversation.

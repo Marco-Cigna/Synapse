@@ -4,14 +4,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { open } from "./harness.mjs";
 
-/** Every byte in the data folder, to see what is left on disk. */
-async function stored(folder) {
-  const found = await readdir(folder, { recursive: true, withFileTypes: true });
-  const files = found.filter((x) => x.isFile());
-  return Buffer.concat(
-    await Promise.all(files.map((x) => readFile(join(x.parentPath, x.name)))),
-  );
-}
 const titles = () =>
   [...document.querySelectorAll(".chatrow button:first-child")].map((x) =>
     x.innerText.trim(),
@@ -44,14 +36,14 @@ test("conversations are exported and deleted, on screen and on disk", async (t) 
     /^# Where is the walrus\?\n\n## You\n\nWhere is the walrus\?/,
   );
 
-  assert.ok((await stored(app.data)).includes("walrus"));
+  assert.ok((await app.stored()).includes("walrus"));
   await app.click("Export or delete conversation");
   await app.click("Delete conversation…");
   assert.equal(await app.run(() => document.activeElement.innerText), "Cancel");
   await app.click("Delete conversation");
   await app.until(toast, "Conversation deleted");
   assert.deepEqual(await app.run(titles), ["Unrelated question"]);
-  assert.ok(!(await stored(app.data)).includes("walrus"));
+  assert.ok(!(await app.stored()).includes("walrus"));
 
   // The last one leaves an empty conversation, and all of it survives a restart.
   await app.click("Export or delete conversation");
@@ -90,7 +82,7 @@ test("a project is deleted from its details, and usage from its own page", async
   await app.click("Delete project…");
   await app.click("Delete project");
   await app.until(toast, "Project deleted");
-  const left = await stored(app.data);
+  const left = await app.stored();
   assert.ok(!left.includes("Secret plans") && !left.includes("Tuesday"));
 
   await app.click("Usage");

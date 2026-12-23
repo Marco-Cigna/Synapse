@@ -13,8 +13,10 @@
         "title": "Synapse",
         "width": 1320,
         "height": 880,
-        "minWidth": 720,
-        "minHeight": 540,
+        "minWidth": 480,
+        "minHeight": 360,
+        "preventOverflow": true,
+        "zoomHotkeysEnabled": true,
         "theme": "Dark",
         "backgroundColor": "#0B0E12",
         "center": true

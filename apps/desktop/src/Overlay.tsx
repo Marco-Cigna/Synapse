@@ -1,4 +1,11 @@
-import { useRef, useEffect, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   Bot,
   Terminal,
@@ -13,7 +20,7 @@ import {
   request,
   uid,
   nameOf,
-  providerKind,
+  titleOf,
   type Project,
   type Settings,
   type Task,
@@ -29,7 +36,8 @@ export function Dialog({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // Closed while it is still on the page, so that the focus goes back.
+  useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
     el.querySelector<HTMLElement>("input, textarea")?.focus();
@@ -47,6 +55,28 @@ export function Dialog({
     </dialog>
   );
 }
+const options = (list: HTMLElement) => [
+  ...list.querySelectorAll<HTMLElement>("[role=option]"),
+];
+/** Makes a list one stop for Tab. The arrow keys, Home and End move inside it. */
+export const listbox = {
+  role: "listbox",
+  onKeyDown(e: KeyboardEvent<HTMLElement>) {
+    const all = options(e.currentTarget),
+      at = all.indexOf(document.activeElement as HTMLElement),
+      to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[
+        e.key
+      ];
+    if (to == null) return;
+    e.preventDefault();
+    all[to]?.focus();
+  },
+  onFocus(e: FocusEvent<HTMLElement>) {
+    for (const option of options(e.currentTarget))
+      if (option.tabIndex === 0) option.tabIndex = -1;
+    e.target.tabIndex = 0;
+  },
+};
 export function Picker({
   cfg,
   value,
@@ -68,7 +98,7 @@ export function Picker({
           value={id}
           disabled={!!cfg.cli[id] && (cfg.localOnly || !cfg.cli[id].enabled)}
         >
-          {nameOf(cfg, id)} · {providerKind(!!cfg.cli[id])}
+          {titleOf(cfg, id)}
         </option>
       ))}
     </select>

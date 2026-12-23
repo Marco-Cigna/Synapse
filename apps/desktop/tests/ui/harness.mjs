@@ -1,9 +1,10 @@
 /** Opens the built interface in Microsoft Edge, connected to the real engine and temporary
- * data. Only the desktop shell is replaced. No prompt leaves this PC. */
+ * data. Only the desktop shell is replaced. No prompt leaves this PC. With `sample`, it
+ * shows the sample data of the browser preview instead. */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -46,6 +47,7 @@ function shell() {
     heard = [];
   let next = 1;
   window.isTauri = true;
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback: (f) => (callbacks.set(next, f), next++),
     invoke(name, args) {
@@ -53,6 +55,7 @@ function shell() {
         heard.push([args.event, callbacks.get(args.handler)]);
         return Promise.resolve(args.handler);
       }
+      if (name === "plugin:event|unlisten") return Promise.resolve();
       return new Promise((resolve, reject) => {
         calls.set(next, { resolve, reject });
         window.__shell(JSON.stringify({ id: next++, name, args }));
@@ -70,7 +73,8 @@ function shell() {
   };
 }
 
-async function connect(profile) {
+/** Talks to a browser that was started with a debugging port, once it is there. */
+export async function connect(profile, seconds = 15) {
   const file = join(profile, "DevToolsActivePort");
   let address;
   for (let tries = 0; !address; tries++) {
@@ -78,7 +82,8 @@ async function connect(profile) {
       "\n",
     );
     if (path) address = `ws://127.0.0.1:${port}${path.trim()}`;
-    else if (tries > 150) throw Error("The browser did not start: " + browser);
+    else if (tries > seconds * 10)
+      throw Error(`No browser with its data in ${profile}`);
     else await sleep(100);
   }
   const socket = new WebSocket(address),
@@ -107,56 +112,8 @@ async function connect(profile) {
   };
 }
 
-export async function open(
-  t,
-  { width = 1320, height = 848, scale = 1, machine = {}, commands = {} } = {},
-) {
-  const folder = await mkdtemp(join(tmpdir(), "synapse-ui-")),
-    config = join(folder, "synapse.json"),
-    data = join(folder, "data"),
-    problems = [];
-  await writeFile(config, JSON.stringify({ data, ...machine }));
-  const { security } = JSON.parse(
-    await readFile(
-      join(root, "apps/desktop/src-tauri/tauri.conf.json"),
-      "utf8",
-    ),
-  ).app;
-  const server = createServer(async ({ url }, reply) => {
-    const name = url === "/" ? "/index.html" : url.split("?")[0];
-    const body = await readFile(join(site, name)).catch(() => {});
-    reply.writeHead(body ? 200 : name === "/favicon.ico" ? 204 : 404, {
-      "content-security-policy": security.csp,
-      "content-type": types[extname(name)] || "application/octet-stream",
-    });
-    reply.end(body);
-  }).listen(0, "127.0.0.1");
-  const engine = spawn(
-    python,
-    ["-I", "-u", "-X", "utf8", join(root, "engine/worker.py")],
-    { env: { ...process.env, SYNAPSE_CONFIG: config } },
-  );
-  engine.stderr.pipe(process.stderr);
-  const edge = spawn(browser, [
-    "--headless=new",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${join(folder, "browser")}`,
-    "--no-first-run",
-    "--disable-extensions",
-    "--disable-background-networking",
-    "--disable-component-update",
-    "about:blank",
-  ]);
-  const cdp = await connect(join(folder, "browser")),
-    { targetId } = await cdp.send("Target.createTarget", {
-      url: "about:blank",
-    }),
-    { sessionId } = await cdp.send("Target.attachToTarget", {
-      targetId,
-      flatten: true,
-    }),
-    send = (method, params) => cdp.send(method, params, sessionId);
-
+/** Looks at one page and uses it with the mouse and the keyboard. */
+export function drive(send, problems = []) {
   async function run(f, ...args) {
     const { result, exceptionDetails: fault } = await send("Runtime.evaluate", {
       // An element cannot be returned, only that there is one.
@@ -171,58 +128,17 @@ export async function open(
     if (fault) throw Error(fault.exception?.description || fault.text);
     return result.value;
   }
-  cdp.listen(async ({ method, params, sessionId: from }) => {
-    if (from !== sessionId) return;
-    if (method === "Runtime.exceptionThrown")
-      problems.push(params.exceptionDetails.exception?.description);
-    if (method === "Log.entryAdded" && params.entry.level === "error")
-      problems.push(params.entry.text);
-    if (method !== "Runtime.bindingCalled") return;
-    const { id, name, args } = JSON.parse(params.payload);
-    let value = null,
-      error;
-    try {
-      if (name === "request")
-        engine.stdin.write(JSON.stringify(args.message) + "\n");
-      else if (commands[name]) value = await commands[name](args);
-      else throw `Unexpected command ${name}`;
-    } catch (e) {
-      error = String(e);
-    }
-    await run((...a) => window.__settle(...a), id, value ?? null, error);
-  });
-  createInterface({ input: engine.stdout }).on("line", (line) =>
-    run((event) => window.__emit("synapse", event), JSON.parse(line)),
-  );
-  for (const domain of ["Page", "Runtime", "Log", "Accessibility"])
-    await send(domain + ".enable");
-  await send("Runtime.addBinding", { name: "__shell" });
-  await send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `(${shell})()`,
-  });
-  const resize = (width, height, scale = 1) =>
-    send("Emulation.setDeviceMetricsOverride", {
-      width,
-      height,
-      deviceScaleFactor: scale,
-      mobile: false,
-    });
-  await resize(width, height, scale);
-  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   const app = {
-    data,
-    engine,
-    folder,
     problems,
-    resize,
     run,
     send,
-    load: async () => {
-      await send("Page.navigate", {
-        url: `http://127.0.0.1:${server.address().port}/`,
-      });
-      await app.until(() => document.querySelector(".shell"));
-    },
+    resize: (width, height, scale = 1) =>
+      send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: scale,
+        mobile: false,
+      }),
     /** Waits for something to become true, and returns it. */
     async until(f, ...args) {
       for (let tries = 0; tries < 120; tries++) {
@@ -304,6 +220,122 @@ export async function open(
       await writeFile(name, Buffer.from(data, "base64"));
     },
   };
+  return app;
+}
+
+export async function open(
+  t,
+  {
+    width = 1320,
+    height = 848,
+    scale = 1,
+    machine = {},
+    commands = {},
+    sample = false,
+  } = {},
+) {
+  commands = {
+    about: () => ({ version: "0.0.0", updates: false, notices: false }),
+    ...commands,
+  };
+  const folder = await mkdtemp(join(tmpdir(), "synapse-ui-")),
+    config = join(folder, "synapse.json"),
+    data = join(folder, "data"),
+    problems = [];
+  await writeFile(config, JSON.stringify({ data, ...machine }));
+  const { security } = JSON.parse(
+    await readFile(
+      join(root, "apps/desktop/src-tauri/tauri.conf.json"),
+      "utf8",
+    ),
+  ).app;
+  const server = createServer(async ({ url }, reply) => {
+    const name = url === "/" ? "/index.html" : url.split("?")[0];
+    const body = await readFile(join(site, name)).catch(() => {});
+    reply.writeHead(body ? 200 : name === "/favicon.ico" ? 204 : 404, {
+      "content-security-policy": security.csp,
+      "content-type": types[extname(name)] || "application/octet-stream",
+    });
+    reply.end(body);
+  }).listen(0, "127.0.0.1");
+  const engine = spawn(
+    python,
+    ["-I", "-u", "-X", "utf8", join(root, "engine/worker.py")],
+    { env: { ...process.env, SYNAPSE_CONFIG: config } },
+  );
+  engine.stderr.pipe(process.stderr);
+  const edge = spawn(browser, [
+    "--headless=new",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${join(folder, "browser")}`,
+    "--no-first-run",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "about:blank",
+  ]);
+  const cdp = await connect(join(folder, "browser")),
+    { targetId } = await cdp.send("Target.createTarget", {
+      url: "about:blank",
+    }),
+    { sessionId } = await cdp.send("Target.attachToTarget", {
+      targetId,
+      flatten: true,
+    }),
+    send = (method, params) => cdp.send(method, params, sessionId),
+    driver = drive(send, problems),
+    { run } = driver;
+  cdp.listen(async ({ method, params, sessionId: from }) => {
+    if (from !== sessionId) return;
+    if (method === "Runtime.exceptionThrown")
+      problems.push(params.exceptionDetails.exception?.description);
+    if (method === "Log.entryAdded" && params.entry.level === "error")
+      problems.push(params.entry.text);
+    if (method !== "Runtime.bindingCalled") return;
+    const { id, name, args } = JSON.parse(params.payload);
+    let value = null,
+      error;
+    try {
+      if (name === "request")
+        engine.stdin.write(JSON.stringify(args.message) + "\n");
+      else if (commands[name]) value = await commands[name](args);
+      else throw `Unexpected command ${name}`;
+    } catch (e) {
+      error = String(e);
+    }
+    await run((...a) => window.__settle(...a), id, value ?? null, error);
+  });
+  createInterface({ input: engine.stdout }).on("line", (line) =>
+    run((event) => window.__emit("synapse", event), JSON.parse(line)),
+  );
+  for (const domain of ["Page", "Runtime", "Log", "Accessibility"])
+    await send(domain + ".enable");
+  await send("Runtime.addBinding", { name: "__shell" });
+  if (!sample)
+    await send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(${shell})()`,
+    });
+  await driver.resize(width, height, scale);
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const app = Object.assign(driver, {
+    data,
+    /** Every byte in the data folder, to see what is left on disk. */
+    async stored() {
+      const files = await readdir(data, { recursive: true });
+      const read = (name) => readFile(join(data, name)).catch(() => "");
+      return (await Promise.all(files.map(read))).join("\n");
+    },
+    emit: (event, payload) =>
+      run((...a) => window.__emit(...a), event, payload),
+    engine,
+    folder,
+    load: async () => {
+      await send("Page.navigate", {
+        url: `http://127.0.0.1:${server.address().port}/`,
+      });
+      await app.until(() => document.querySelector(".shell"));
+    },
+  });
   t.after(async () => {
     engine.stdin.end();
     server.close();

@@ -16,6 +16,7 @@ import {
   Search,
   SlidersHorizontal,
   SquarePen,
+  TriangleAlert,
   Users,
   Unplug,
   X,
@@ -25,7 +26,7 @@ import {
   fresh,
   nameOf,
   pick,
-  providerKind,
+  titleOf,
   native,
   request,
   uid,
@@ -34,6 +35,7 @@ import {
   type Gone,
   type Init,
   type Message,
+  type Note,
   type Project,
   type Review,
   type Settings,
@@ -47,7 +49,7 @@ import { DataDialog } from "./DataView";
 import { SettingsView } from "./SettingsView";
 import { UsageView } from "./UsageView";
 import { Chat, Mark } from "./Chat";
-import { Tasks } from "./Tasks";
+import { Status, Tasks } from "./Tasks";
 import { ReviewView } from "./ReviewView";
 import {
   cliPrompt,
@@ -134,7 +136,7 @@ function Desktop({ data }: { data: Init }) {
   const [modal, show] = useState(""),
     [value, fill] = useState(""),
     [query, search] = useState(""),
-    [toast, notify] = useState(""),
+    [note, notify] = useState<Note>(""),
     [saveError, warn] = useState("");
   const [drafts, edit] = useState<Record<string, string>>({}),
     [think, reason] = useState(false),
@@ -151,6 +153,9 @@ function Desktop({ data }: { data: Init }) {
     );
     return ws.tasks.filter((t) => ids.has(t.thread));
   }, [ws.threads, ws.tasks, project.id]);
+  const waiting = new Set(
+    ws.tasks.filter((t) => t.status === "In review").map((t) => t.thread),
+  );
   const own = ws.threads.filter((t) => t.project === project.id),
     linked = list.find((t) => t.thread === thread.id);
   const task =
@@ -271,7 +276,7 @@ function Desktop({ data }: { data: Init }) {
     }
   }
   function stop() {
-    request("cancel").catch((e) => notify(e.message));
+    request("cancel").catch(notify);
     close();
   }
   async function unload() {
@@ -281,7 +286,7 @@ function Desktop({ data }: { data: Init }) {
       notify("Local model unloaded");
       close();
     } catch (e) {
-      notify((e as Error).message);
+      notify(e as Error);
     }
   }
   async function save(settings: Settings) {
@@ -368,17 +373,19 @@ function Desktop({ data }: { data: Init }) {
     close();
     notify("Exported to " + path);
   }
+  const fault = note instanceof Error,
+    toast = fault ? note.message : note;
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => notify(""), 4800);
+    if (!toast || fault) return;
+    const timer = setTimeout(() => notify(""), 6000);
     return () => clearTimeout(timer);
-  }, [toast]);
+  }, [note]);
   useEffect(() => {
     if (!native) return;
     const check = () =>
       request("status")
         .then((r) => load(r.loaded))
-        .catch((e) => notify(e.message));
+        .catch(notify);
     check();
     const timer = setInterval(check, 12000);
     return () => clearInterval(timer);
@@ -401,7 +408,9 @@ function Desktop({ data }: { data: Init }) {
       external = !!cfg.cli[id],
       tid = o.thread.id;
     if (external && (cfg.localOnly || !cfg.cli[id].enabled)) {
-      notify("Enable " + nameOf(cfg, id) + " in Settings before sending.");
+      notify(
+        Error("Enable " + nameOf(cfg, id) + " in Settings before sending."),
+      );
       return;
     }
     lock.current = true;
@@ -527,7 +536,7 @@ function Desktop({ data }: { data: Init }) {
           ? measured(result.context)
           : sized && { context: undefined }),
       }));
-      if (result.warning) notify(result.warning);
+      if (result.warning) notify(Error(result.warning));
       if (o.task)
         taskEdit(o.task, {
           status: error ? "Failed" : result.stopped ? "Cancelled" : "In review",
@@ -582,7 +591,7 @@ function Desktop({ data }: { data: Init }) {
       load(r.loaded || "");
       notify(note);
     } catch (e) {
-      notify((e as Error).message);
+      notify(e as Error);
     } finally {
       lock.current = false;
       run(undefined);
@@ -617,6 +626,13 @@ function Desktop({ data }: { data: Init }) {
       (t) => [t.title, () => chat(t.id)] as [string, () => void],
     ),
   ];
+  const matches = views.filter(([title]) =>
+    title.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  function act(action: () => void) {
+    close();
+    action();
+  }
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (modal) return;
@@ -632,23 +648,6 @@ function Desktop({ data }: { data: Init }) {
         }
       }
       if (e.key === "Escape" && active) stop();
-      if (
-        page === "Tasks" &&
-        task &&
-        !/INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName)
-      ) {
-        if (["j", "k", "arrowup", "arrowdown"].includes(k)) {
-          e.preventDefault();
-          select(
-            list[
-              (list.indexOf(task) +
-                (["k", "arrowup"].includes(k) ? -1 : 1) +
-                list.length) %
-                list.length
-            ].id,
-          );
-        }
-      }
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -687,7 +686,7 @@ function Desktop({ data }: { data: Init }) {
   ) => (
     <button
       title={name}
-      className={page === name ? "selected" : ""}
+      aria-current={page === name ? "page" : undefined}
       onClick={action}
     >
       <Icon />
@@ -696,9 +695,17 @@ function Desktop({ data }: { data: Init }) {
     </button>
   );
 
+  const message = toast && (
+    <button className="toast" title="Dismiss" onClick={() => notify("")}>
+      {fault && <TriangleAlert className="red" />}
+      {toast}
+      <X />
+    </button>
+  );
+
   return (
     <div className={"shell " + (rail ? "rail" : "")}>
-      <aside className="sidebar">
+      <nav className="sidebar" aria-label="Main">
         <button
           className="brand"
           title="Conversation"
@@ -732,7 +739,11 @@ function Desktop({ data }: { data: Init }) {
             return (
               <div key={p.id}>
                 <div className="project">
-                  <button title={p.name} onClick={openProject}>
+                  <button
+                    title={p.name}
+                    aria-expanded={rail ? undefined : !hidden[p.id]}
+                    onClick={openProject}
+                  >
                     {hidden[p.id] ? <ChevronRight /> : <ChevronDown />}
                     {Object.keys(p.team).length ? <Users /> : <Box />}
                     <span>{p.name}</span>
@@ -754,26 +765,25 @@ function Desktop({ data }: { data: Init }) {
                       .map((t) => (
                         <div className="chatrow" key={t.id}>
                           <button
-                            className={
+                            aria-current={
                               thread === t && page === "Conversation"
-                                ? "selected"
-                                : ""
+                                ? "page"
+                                : undefined
                             }
                             title={t.title}
                             onClick={() => chat(t.id)}
                           >
-                            <i
-                              className={
-                                "dot " +
-                                (active?.thread === t.id
-                                  ? "blue"
-                                  : t === thread
-                                    ? linked?.status === "In review"
-                                      ? "amber"
-                                      : "mint"
-                                    : "")
-                              }
-                            />
+                            {active?.thread === t.id ? (
+                              <Status s="Running" named />
+                            ) : waiting.has(t.id) ? (
+                              <Status s="In review" named />
+                            ) : (
+                              <i
+                                className={
+                                  "dot " + (t === thread ? "mint" : "")
+                                }
+                              />
+                            )}
                             <span>{t.title}</span>
                           </button>
                           {t === thread && (
@@ -794,7 +804,7 @@ function Desktop({ data }: { data: Init }) {
           })}
         </div>
         {nav("Settings", SlidersHorizontal, () => go("Settings"))}
-      </aside>
+      </nav>
       <main>
         <header className="top">
           <button
@@ -824,7 +834,7 @@ function Desktop({ data }: { data: Init }) {
                 }
               />
             )}
-            {route} · {providerKind(viaCli)}
+            {titleOf(cfg, current)}
             {!viaCli &&
               (active
                 ? " · running"
@@ -950,7 +960,7 @@ function Desktop({ data }: { data: Init }) {
         <Dialog title="Runtime" close={close}>
           <p className="line">
             {viaCli ? <Terminal /> : <Monitor />}
-            {route} · {providerKind(viaCli)} · {active?.phase || "Idle"}
+            {titleOf(cfg, current)} · {active?.phase || "Idle"}
           </p>
           <p className="muted">
             {loaded ? "Loaded on this PC · " + loaded : "No local model loaded"}
@@ -1004,24 +1014,23 @@ function Desktop({ data }: { data: Init }) {
       {modal === "search" && (
         <Dialog title="Search & actions" close={close}>
           <input
+            aria-label="Find a chat or action"
             placeholder="Find a chat or action…"
             value={query}
             onChange={(e) => search(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && matches.length) act(matches[0][1]);
+            }}
           />
+          <span role="status" className="sr">
+            {matches.length === 1 ? "1 result" : matches.length + " results"}
+          </span>
           <div className="commands">
-            {views
-              .filter(([k]) => k.toLowerCase().includes(query.toLowerCase()))
-              .map(([title, action], i) => (
-                <button
-                  key={i}
-                  onClick={() => {
-                    close();
-                    action();
-                  }}
-                >
-                  {title}
-                </button>
-              ))}
+            {matches.map(([title, action], i) => (
+              <button key={i} onClick={() => act(action)}>
+                {title}
+              </button>
+            ))}
           </div>
         </Dialog>
       )}
@@ -1075,12 +1084,8 @@ function Desktop({ data }: { data: Init }) {
           }}
         />
       )}
-      {toast && (
-        <button className="toast" role="status" onClick={() => notify("")}>
-          {toast}
-          <X />
-        </button>
-      )}
+      <div role="status">{!fault && message}</div>
+      <div role="alert">{fault && message}</div>
     </div>
   );
 }

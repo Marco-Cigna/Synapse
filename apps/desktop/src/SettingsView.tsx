@@ -9,6 +9,7 @@ import {
   providerNames,
   providerKind,
   type Init,
+  type Note,
   type Profile,
   type Settings,
 } from "./state";
@@ -22,7 +23,7 @@ type Props = {
   save: (d: Settings) => Promise<void>;
   busy: boolean;
   unload: () => void;
-  notify: (s: string) => void;
+  notify: (s: Note) => void;
 };
 export function SettingsView({
   cfg,
@@ -190,7 +191,7 @@ export function SettingsView({
                         const file = await pick({ kinds: [["GGUF", "gguf"]] });
                         if (file) edit("path", file);
                       } catch (e) {
-                        notify((e as Error).message);
+                        notify(e as Error);
                       }
                     }}
                   >
@@ -420,7 +421,7 @@ export function SettingsView({
                   set(r.settings);
                   setId(r.settings.default);
                 } catch (e) {
-                  notify((e as Error).message);
+                  notify(e as Error);
                 }
               }}
             >

@@ -17,6 +17,7 @@ import {
 import {
   nameOf,
   providerKind,
+  titleOf,
   type Init,
   type Message,
   type Thread,
@@ -264,9 +265,11 @@ export function Chat(p: ChatProps) {
                     <div className={user ? "turn mine" : "turn answer"}>
                       {!user && <Mark />}
                       <div className="body">
-                        {!user && (
+                        {user ? (
+                          <h2 className="sr">You</h2>
+                        ) : (
                           <div className="author">
-                            <strong>{m.by}</strong>
+                            <h2>{m.by}</h2>
                             <small>{providerKind(!!m.cloud)}</small>
                             <small>
                               {m.time
@@ -505,7 +508,7 @@ export function Chat(p: ChatProps) {
                           !!cfg.cli[k] && (cfg.localOnly || !cfg.cli[k].enabled)
                         }
                       >
-                        {nameOf(cfg, k)} · {providerKind(!!cfg.cli[k])}
+                        {titleOf(cfg, k)}
                       </option>
                     ),
                   )}

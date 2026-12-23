@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download, Trash2 } from "lucide-react";
-import { pick, providerNames, request } from "./state";
+import { pick, providerNames, request, type Note } from "./state";
 import { UsageDialog } from "./DataView";
 import {
   ceiling,
@@ -175,7 +175,7 @@ export function UsageView({
   clis,
   busy,
 }: {
-  notify: (s: string) => void;
+  notify: (s: Note) => void;
   clis: string[];
   busy: boolean;
 }) {
@@ -197,7 +197,7 @@ export function UsageView({
     let live = true;
     request<Report>("usage", { days })
       .then((r) => live && load({ ...r, days, checks }))
-      .catch((e) => notify(e.message));
+      .catch(notify);
     return () => {
       live = false;
     };
@@ -212,7 +212,7 @@ export function UsageView({
       await request("export", { kind: "usage", path });
       notify("Exported to " + path);
     } catch (e) {
-      notify((e as Error).message);
+      notify(e as Error);
     }
   }
   if (!report) return <div className="scroll" />;

@@ -281,7 +281,7 @@ button[aria-pressed="true"] {
 }
 .shell {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template: minmax(0, 1fr) / 224px minmax(0, 1fr);
   height: 100dvh;
   transition: grid-template-columns 0.18s ease-out;
 }
@@ -304,8 +304,14 @@ main,
   padding: 0 12px 14px;
   background: var(--side);
   border-right: 1px solid var(--line);
-  overflow: hidden;
+  overflow: hidden auto;
   gap: 2px;
+}
+.sidebar > * {
+  flex: none;
+}
+.sidebar .projects {
+  flex: 1 0 96px;
 }
 .sidebar button {
   white-space: nowrap;
@@ -402,17 +408,25 @@ kbd {
   margin: 2px 0;
   min-height: 32px;
 }
-.tree .dot:not(.blue, .mint, .amber) {
+.tree .dot:not(.mint) {
   height: 1px;
   border-radius: 0;
   background: var(--edge);
 }
-.sidebar .selected,
-.row.selected,
+.tree svg {
+  width: 13px;
+  height: 13px;
+  margin-inline: -3px;
+}
+.chatrow .icon svg {
+  margin: 0;
+}
+.sidebar [aria-current],
+.row[aria-selected="true"],
 button[aria-pressed="true"] {
   background: var(--tint);
 }
-.sidebar .selected {
+.sidebar [aria-current] {
   color: var(--fg);
 }
 .projects {
@@ -421,6 +435,7 @@ button[aria-pressed="true"] {
 }
 .rail .sidebar {
   padding-inline: 7px;
+  scrollbar-width: none;
 }
 .rail .sidebar span,
 .rail .tree,
@@ -577,6 +592,11 @@ button[aria-pressed="true"] {
 .author {
   flex-wrap: wrap;
 }
+.author h2 {
+  font: inherit;
+  font-weight: 600;
+  letter-spacing: 0;
+}
 .author:has(.replyStats[open]) {
   align-items: baseline;
 }
@@ -640,7 +660,6 @@ pre {
 .tools {
   gap: 1px;
   margin-top: -8px;
-  opacity: 0.6;
 }
 .tools button {
   min-height: 28px;
@@ -652,11 +671,6 @@ pre {
 .tools svg {
   width: 14px;
   height: 14px;
-}
-.tools:hover,
-.tools:focus-within,
-.turn:hover .tools {
-  opacity: 1;
 }
 .result {
   border: 1px solid var(--edge);
@@ -701,8 +715,8 @@ pre {
   padding: 15px;
   background: var(--panel);
 }
-.composer:focus-within {
-  border-color: #ffffff42;
+.composer:has(textarea:focus-visible) {
+  border-color: var(--hint);
 }
 .composer textarea {
   outline: none;
@@ -1111,6 +1125,9 @@ summary {
   font-weight: 500;
   padding: 14px 0;
 }
+.settings > details[open] > summary {
+  margin-bottom: 4px;
+}
 .settings section > button {
   margin: 12px 0;
 }
@@ -1213,7 +1230,7 @@ summary {
 .row > div > * {
   display: block;
 }
-.row.selected {
+.row[aria-selected="true"] {
   border-color: #9bf6c32b;
 }
 .review .link {
@@ -1262,7 +1279,7 @@ summary {
   background: #ff8a8015;
   box-shadow: inset 3px 0 var(--red);
 }
-.diffrow.active {
+.diffrow[aria-selected="true"] {
   outline: 1px solid var(--amber);
   outline-offset: -1px;
 }
@@ -1321,6 +1338,12 @@ dialog select {
   max-width: min(680px, 86vw);
   z-index: 3;
   overflow-wrap: anywhere;
+}
+@media (max-height: 560px) {
+  .sidebar .projects {
+    flex-basis: auto;
+    overflow: visible;
+  }
 }
 @media (max-width: 1100px) {
   .split {
@@ -1391,6 +1414,16 @@ dialog select {
   }
 }
 @media (max-width: 700px) {
+  .shell:not(.rail) .feed,
+  .shell:not(.rail) .composerwrap,
+  .shell:not(.rail) .page,
+  .shell:not(.rail) .review {
+    margin-left: 0;
+    width: 100%;
+  }
+  .shell:not(.rail) .top > :not(:first-child) {
+    display: none;
+  }
   .counter span,
   .projectname,
   .sep,
@@ -1413,7 +1446,7 @@ dialog select {
     gap: 4px;
   }
   .composer select {
-    max-width: 145px;
+    max-width: max(145px, 28vw);
   }
   .between {
     flex-wrap: wrap;
@@ -1446,6 +1479,21 @@ dialog select {
   width: 1px;
   height: 1px;
   overflow: hidden;
+}
+/* Windows contrast themes replace every background, so a choice needs an outline. */
+@media (forced-colors: active) {
+  [aria-current],
+  [aria-selected="true"],
+  [aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .dot,
+  .swatch,
+  .bar i,
+  .bars i {
+    forced-color-adjust: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   * {
