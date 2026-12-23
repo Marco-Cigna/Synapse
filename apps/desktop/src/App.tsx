@@ -325,6 +325,18 @@ function Desktop({ data }: { data: Init }) {
     const timer = setInterval(check, 12000);
     return () => clearInterval(timer);
   }, [busy, page, rev]);
+  /** Lets a warm CLI get ready during typing. The draft itself stays here. */
+  function prepare(share: boolean) {
+    const cli = cfg.cli[provider];
+    if (cfg.localOnly || !cli?.enabled || !cli.keepWarm) return;
+    request("prepare", {
+      provider,
+      rev,
+      thread: thread.id,
+      project: thread.project,
+      share,
+    }).catch(() => {});
+  }
   async function send(o: Outgoing) {
     if (lock.current || !o.text.trim()) return;
     const id = o.provider,
@@ -767,6 +779,7 @@ function Desktop({ data }: { data: Init }) {
             draft={draft}
             edit={write}
             send={submit}
+            prepare={prepare}
             loading={replying}
             compacting={here && !replying}
             phase={partial ? "Generating…" : active?.phase || ""}

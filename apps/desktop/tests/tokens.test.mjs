@@ -27,6 +27,12 @@ test("CLI timings preserve zero and omit milestones a stopped turn never reached
     ),
     ["70 ms", "500 ms", "508 ms"],
   );
+  assert.deepEqual(
+    cliTimings({ firstTextMs: 900, sentMs: 1, preparedMs: 0 }).map(
+      ({ name }) => name,
+    ),
+    ["CLI prepared while typing", "Message sent to CLI", "First reply text"],
+  );
 });
 
 const turn = (q, a, extra) => [

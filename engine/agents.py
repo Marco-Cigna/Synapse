@@ -1,6 +1,6 @@
 """Adapters for CLIs the user installed. No API credentials or shell interpolation."""
 
-import os, subprocess, json, time, tempfile
+import os, shutil, subprocess, json, time, tempfile
 from pathlib import Path
 from cli_transport import CliProcess
 from cli_sessions import Sessions, shared_history
@@ -267,6 +267,71 @@ def read_usage(name, e, stats):
             )
 
 
+def warm_key(name, profile, scope):
+    return (name, profile.model, scope) if profile.keepWarm and scope else None
+
+
+def launch(slot, name, profile, cfg, cancel):
+    root = slot.enter_context(tempfile.TemporaryDirectory(dir=DATA))
+    if name == "codex" and not slot.key:
+        subprocess.run(
+            ["git", "init", "--quiet", root],
+            check=True,
+            creationflags=NO_WINDOW,
+        )
+    if name == "codex" and slot.key:
+        command = codex_stream.command(binary(name))
+    else:
+        command = argv(name, root, profile.model)
+        if name == "claude" and slot.key:
+            command.extend(["--input-format", "stream-json"])
+    if not cancel.is_set():
+        slot.process = slot.enter_context(
+            CliProcess(command, root, cleanenv(NETWORK), cfg.firstToken)
+        )
+
+
+def open_session(slot, name, profile, cancel):
+    """Give the next message a session of its own, in its own empty folder."""
+    if slot.next or not (name == "antigravity" or name == "codex" and slot.key):
+        return
+    folder = tempfile.mkdtemp(dir=slot.process.cwd)
+    if name == "codex":
+        session = codex_stream.open_thread(slot.process, folder, profile.model, cancel)
+    else:
+        session = slot.process.acp_open(folder, cancel)
+    slot.next = folder, session
+
+
+def ready(slot, name, profile, cfg, cancel, mark=lambda key: None):
+    """Do everything a message needs before it is sent. Stops early if cancelled."""
+    signed_in = check(name, include_version=False)["ready"]
+    mark("signInMs")
+    if not signed_in:
+        raise ValueError("Sign-in required. Use your CLI account and recheck Settings.")
+    reused = slot.process is not None
+    if not reused and not cancel.is_set():
+        launch(slot, name, profile, cfg, cancel)
+    if not cancel.is_set():
+        mark("reusedMs" if reused else "launchedMs")
+        open_session(slot, name, profile, cancel)
+
+
+def prepare(name, cfg, scope, continuing=False):
+    """Get a warm CLI ready while its next message is typed. The draft never comes here."""
+    profile = cfg.cli.get(name)
+    if cfg.localOnly or not profile or not profile.enabled:
+        return
+    key = warm_key(name, profile, scope)
+    if key:
+        sessions.prepare(
+            key,
+            cfg.idleMinutes * 60,
+            lambda slot: ready(slot, name, profile, cfg, slot.abort),
+            continuing=continuing,
+        )
+
+
 def run_cli(
     name,
     profile,
@@ -289,80 +354,57 @@ def run_cli(
     def mark(key):
         timing[key] = round((time.perf_counter() - began) * 1000)
 
-    key = (name, profile.model, scope) if profile.keepWarm and scope else None
+    key = warm_key(name, profile, scope)
     history = shared_history(prompt, current) if name == "claude" else None
-    with sessions.acquire(key, cfg.idleMinutes * 60, history) as slot:
-        ready = check(name, include_version=False)["ready"]
-        mark("signInMs")
-        if not ready:
-            raise ValueError(
-                "Sign-in required. Use your CLI account and recheck Settings."
-            )
+    with sessions.acquire(key, cfg.idleMinutes * 60, history, cancel) as slot:
+        if slot.prepared():
+            mark("preparedMs")
+        elif not cancel.is_set():
+            ready(slot, name, profile, cfg, cancel, mark)
         if cancel.is_set():
-            if slot.process:
-                slot.process.available = False
             return ""
         stats["model"] = profile.model
-        reused = slot.process is not None
-        if not reused:
-            root = slot.enter_context(tempfile.TemporaryDirectory(dir=DATA))
-            if name == "codex" and not key:
-                subprocess.run(
-                    ["git", "init", "--quiet", root],
-                    check=True,
-                    creationflags=NO_WINDOW,
-                )
-            if name == "codex" and key:
-                command = codex_stream.command(binary(name))
-            else:
-                command = argv(name, root, profile.model)
-                if name == "claude" and key:
-                    command.extend(["--input-format", "stream-json"])
-            if cancel.is_set():
-                return ""
-            slot.process = slot.enter_context(
-                CliProcess(command, root, cleanenv(NETWORK), cfg.firstToken)
-            )
         process = slot.process
-        mark("reusedMs" if reused else "launchedMs")
+        folder, session = slot.next or (None, None)
+        slot.next = slot.ready_at = None
+        if name == "antigravity":
+            events = process.acp_turn(session, prompt, cancel)
+        elif key and name == "codex":
+            events = codex_stream.turn(process, session, prompt, cancel)
+        elif key and name == "claude":
+            continuing = slot.transcript is not None
+            events = process.claude_turn(current if continuing else prompt, cancel)
+        else:
+            events = process.one_shot(prompt, cancel)
         reply = []
+        mark("sentMs")
         try:
-            with tempfile.TemporaryDirectory(dir=DATA) as folder:
-                if name == "antigravity":
-                    events = process.acp_turn(folder, prompt, cancel)
-                elif key and name == "codex":
-                    events = codex_stream.turn(
-                        process, folder, prompt, profile.model, cancel
-                    )
-                elif key and name == "claude":
-                    events = process.claude_turn(current if reused else prompt, cancel)
-                else:
-                    events = process.one_shot(prompt, cancel)
-                for event in events:
-                    if "firstEventMs" not in timing:
-                        mark("firstEventMs")
-                    try:
-                        read_usage(name, event, stats)
-                    except (AttributeError, TypeError):
-                        pass
-                    if key and name == "claude" and event.get("type") == "result":
-                        slot.account_turn(stats)
-                    part = read_event(name, event, bool(reply))
-                    if part:
-                        if "firstTextMs" not in timing and part.strip():
-                            mark("firstTextMs")
-                        send("text", text=part)
-                        reply.append(part)
-                        process.deadline = time.monotonic() + cfg.stall
-                if cancel.is_set():
-                    process.available = False
-                elif not reply:
+            for event in events:
+                if "firstEventMs" not in timing:
+                    mark("firstEventMs")
+                try:
+                    read_usage(name, event, stats)
+                except (AttributeError, TypeError):
+                    pass
+                if key and name == "claude" and event.get("type") == "result":
+                    slot.account_turn(stats)
+                part = read_event(name, event, bool(reply))
+                if part:
+                    if "firstTextMs" not in timing and part.strip():
+                        mark("firstTextMs")
+                    send("text", text=part)
+                    reply.append(part)
+                    process.deadline = time.monotonic() + cfg.stall
+            if not cancel.is_set():
+                if not reply:
                     raise ValueError("No answer from CLI. Check sign-in and version.")
-                elif key and name == "claude":
+                if key and name == "claude":
                     slot.remember(
                         history, current if history else prompt, "".join(reply)
                     )
         finally:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
             if stats.get("used"):
                 stats["context"] = {
                     "used": stats["used"],

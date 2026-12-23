@@ -6,8 +6,18 @@ import threading
 import time
 
 
+def finish(steps):
+    """Run a request to its end and return its result."""
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return end.value
+
+
 class CliProcess:
     def __init__(self, command, cwd, env, first_timeout):
+        self.cwd = cwd
         self.first_timeout = first_timeout
         self.lines = queue.Queue()
         self.ids = itertools.count(1)
@@ -142,24 +152,30 @@ class CliProcess:
         if not cancel.is_set():
             raise ValueError("Antigravity stopped before completing the request.")
 
-    def acp_turn(self, folder, prompt, cancel):
+    def acp_open(self, folder, cancel):
+        """Start a fresh session. Returns its ID, or nothing if cancelled."""
         if not self.available:
             raise ValueError("Start a new CLI after an interrupted turn.")
         self.available = False
         self.deadline = time.monotonic() + self.first_timeout
         if not self.sessions:
-            yield from self.acp_request(
-                "initialize", {"protocolVersion": 1, "clientCapabilities": {}}, cancel
-            )
-        result = yield from self.acp_request(
-            "session/new", {"cwd": folder, "mcpServers": []}, cancel
+            hello = {"protocolVersion": 1, "clientCapabilities": {}}
+            finish(self.acp_request("initialize", hello, cancel))
+        result = finish(
+            self.acp_request("session/new", {"cwd": folder, "mcpServers": []}, cancel)
         )
         if cancel.is_set():
-            return
+            return None
         session = result.get("sessionId")
         if not isinstance(session, str) or not session or session in self.sessions:
             raise ValueError("Antigravity did not create a fresh session.")
         self.sessions.add(session)
+        self.available = True
+        return session
+
+    def acp_turn(self, session, prompt, cancel):
+        self.available = False
+        self.deadline = time.monotonic() + self.first_timeout
         yield from self.acp_request(
             "session/prompt",
             {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]},

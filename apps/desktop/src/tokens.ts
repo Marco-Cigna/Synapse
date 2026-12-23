@@ -143,6 +143,8 @@ export function cliTimings(t: NonNullable<Message["cliTiming"]>) {
     ["Sign-in checked", t.signInMs],
     ["CLI launched", t.launchedMs],
     ["CLI reused", t.reusedMs],
+    ["CLI prepared while typing", t.preparedMs],
+    ["Message sent to CLI", t.sentMs],
     ["First CLI event", t.firstEventMs],
     ["First reply text", t.firstTextMs],
     ["Text received by desktop", t.receivedMs],

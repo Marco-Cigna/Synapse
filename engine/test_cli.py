@@ -68,7 +68,8 @@ class TransportTests(unittest.TestCase):
                     stats, text = {}, []
 
                     with tempfile.TemporaryDirectory(dir=root) as folder:
-                        for event in process.acp_turn(folder, "test", cancel):
+                        session = process.acp_open(folder, cancel)
+                        for event in process.acp_turn(session, "test", cancel):
                             agents.read_usage("antigravity", event, stats)
                             part = agents.read_event("antigravity", event, bool(text))
                             if part:
@@ -98,16 +99,16 @@ class TransportTests(unittest.TestCase):
             agents.CliProcess(command, root, agents.cleanenv(), 10) as process,
         ):
             cancel = threading.Event()
-            list(process.acp_turn(root, "test", cancel))
+            list(process.acp_turn(process.acp_open(root, cancel), "test", cancel))
             with self.assertRaisesRegex(ValueError, "fresh session"):
-                list(process.acp_turn(root, "test", cancel))
+                process.acp_open(root, cancel)
 
     def test_acp_timeout_reaps_child(self):
         command = [sys.executable, "-I", "-c", "import time; time.sleep(30)"]
         with tempfile.TemporaryDirectory() as root:
             with agents.CliProcess(command, root, agents.cleanenv(), 0.05) as process:
                 with self.assertRaises(TimeoutError):
-                    list(process.acp_turn(root, "test", threading.Event()))
+                    process.acp_open(root, threading.Event())
             self.assertIsNotNone(process.process.poll())
 
     def test_version_only_probed_in_settings(self):
@@ -182,7 +183,13 @@ class TransportTests(unittest.TestCase):
                     timing = stats["cliTiming"]
                     self.assertEqual(
                         list(timing),
-                        ["signInMs", "launchedMs", "firstEventMs", "firstTextMs"],
+                        [
+                            "signInMs",
+                            "launchedMs",
+                            "sentMs",
+                            "firstEventMs",
+                            "firstTextMs",
+                        ],
                     )
                     self.assertEqual(list(timing.values()), sorted(timing.values()))
                 self.assertEqual(list(Path(raw).iterdir()), [])

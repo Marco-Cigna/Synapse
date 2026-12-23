@@ -321,7 +321,7 @@ export async function respond(
       context: { ...context, used: context.used + estimate(text) },
     };
   }
-  if (["save", "status", "unload", "cancel"].includes(op))
+  if (["save", "status", "unload", "cancel", "prepare"].includes(op))
     return { loaded: "" };
   throw Error("Available in the Windows app only.");
 }

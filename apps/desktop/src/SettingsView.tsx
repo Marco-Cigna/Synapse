@@ -298,11 +298,13 @@ export function SettingsView({
                 />
               </label>
               <p className="muted">
+                Keep warm gets the CLI ready when you start typing. Your draft
+                stays here until you send it.{" "}
                 {id === "claude"
-                  ? "Claude Code reuses a process only when you include earlier turns and the history matches."
+                  ? "Each message gets a fresh Claude Code process. If you include earlier turns, it can continue the conversation still in memory."
                   : id === "codex"
-                    ? "Stream replies through Codex app-server. It reads your Codex settings and opens a fresh read-only thread per message."
-                    : "Start a fresh Antigravity session for each message in the same process."}{" "}
+                    ? "Each message gets a fresh read-only thread. Codex follows your own Codex settings, including reasoning effort."
+                    : "Each message gets a fresh Antigravity session in the same process."}{" "}
                 Idle processes close after {draft.idleMinutes} min.
               </p>
               {id !== "antigravity" && (

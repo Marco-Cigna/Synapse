@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import agents, inference, profiles, worker, workflow
 from cli_sessions import Sessions
@@ -117,12 +117,25 @@ class RouteTests(unittest.TestCase):
         self.cfg.localOnly = True
         for name in self.cfg.cli:
             with self.subTest(provider=name):
+                self.cfg.cli[name].keepWarm = True
+                agents.prepare(name, self.cfg, ("project", "thread", 1))
                 kind, data = self.send(name)[-1]
                 self.assertEqual(
                     (kind, data["message"]), ("error", "Provider not enabled")
                 )
+        self.assertIsNone(agents.sessions.cached)
         self.assertEqual((self.launched, self.check.call_count), ([], 0))
         self.assertEqual(self.send("local")[-1][0], "done")
+
+    def test_prepare_needs_current_settings_and_no_active_run(self):
+        req = dict(op="prepare", provider="codex", project="p", thread="t", share=True)
+        with patch.object(agents, "prepare") as prepare:
+            self.assertEqual(worker.request(dict(req, rev=2), self.db, None), {})
+            with patch.object(worker, "running", Mock()):
+                self.assertEqual(worker.request(dict(req, rev=1), self.db, None), {})
+            prepare.assert_not_called()
+            self.assertEqual(worker.request(dict(req, rev=1), self.db, None), {})
+            prepare.assert_called_once_with("codex", ANY, ("p", "t", 1), True)
 
     def test_failure_never_switches_or_repeats(self):
         self.script = BROKEN
@@ -228,6 +241,7 @@ class PipeTests(unittest.TestCase):
             with process:
                 self.assertEqual(ask("init")[:2], ("init", "done"))
                 codex = {"provider": "codex", "rev": 1}
+                self.assertEqual(ask("prepare", **codex), ("prepare", "done", {}))
                 name, kind, data = ask("generate", messages=hi, **codex)
                 self.assertEqual((name, kind), ("generate", "error"))
                 self.assertEqual(data["message"], "Provider not enabled")

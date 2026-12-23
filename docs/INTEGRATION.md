@@ -59,13 +59,19 @@ Expand the duration beside a CLI reply to see [sign-in, startup and response tim
 
 ### Keeping a CLI ready
 
-In **Settings**, select the CLI, turn on **Keep warm** and save the profile. The switch defaults to off for each provider. Synapse still checks sign-in before each request. Expand the duration to see **CLI launched** or **CLI reused**.
+In **Settings**, select the CLI, turn on **Keep warm** and save the profile. The switch defaults to off for each provider.
 
-- **Codex** streams text through [app-server](https://developers.openai.com/codex/app-server/) over standard input and output. This mode reads Codex settings. Synapse disables hooks and plugins and requests a new ephemeral read-only thread in a separate folder for each message.
-- **Claude Code** uses [streaming JSON](https://code.claude.com/docs/en/cli-reference). It reuses the conversation only when **Include earlier turns** is selected for this message and the shared history matches the conversation in memory. Otherwise it starts a fresh process with the selected context.
+The CLI then gets ready when you start typing. Synapse checks sign-in, starts the CLI if it is not running and opens a fresh session, which leaves only the message to send. Your draft stays in the window until you send it. The CLI may contact its provider at this point, even if you never send the message. Sign-in is still checked for each message, at most about five minutes before you send it.
+
+This removes the CLI's own startup from the wait, not the time its provider takes to answer. [See what it saves](PERFORMANCE.md#what-keep-warm-saves).
+
+- **Codex** streams text through [app-server](https://developers.openai.com/codex/app-server/) over standard input and output. This mode reads your Codex settings, including the model and reasoning effort. Synapse disables hooks and plugins and requests a new ephemeral read-only thread in a separate folder for each message. Codex connects to its provider as soon as the thread opens.
+- **Claude Code** uses [streaming JSON](https://code.claude.com/docs/en/cli-reference). Each message gets a fresh process, because a running one remembers its conversation. It continues that conversation only when **Include earlier turns** is selected for this message and the shared history matches. Select the option before you start typing. If you select it later, a fresh process receives the earlier turns in full.
 - **Antigravity** opens a [new ACP session](https://agentclientprotocol.com/protocol/session-setup) in a separate folder for every message, even when it reuses the process.
 
-Synapse keeps at most one idle CLI. Sending to another project, conversation or provider replaces it. **Workspace defaults & memory → Unload after** sets the idle limit. Saving settings, cancelling a run or closing the app also releases the process. If a CLI exits between turns, the next message starts a new process. If it fails during a turn, check the partial reply before retrying. Synapse never resends a failed prompt automatically.
+**Retry**, **Continue** and tasks involve no typing, so their CLI is not prepared in advance.
+
+Synapse keeps at most one idle CLI. Starting a warm CLI for another project, conversation or provider replaces it. **Workspace defaults & memory → Unload after** sets the idle limit. Saving settings, cancelling a run or closing the app also releases the process. If a CLI exits between turns, the next message starts a new process. If it fails during a turn, check the partial reply before retrying. Synapse never resends a failed prompt automatically.
 
 All three adapters have streamed live replies. Comparing usage totals with account statements remains a [separate check](ROADMAP.md#next).
 
@@ -113,6 +119,7 @@ Each request is one JSON line with an `id` and an `op`. The engine answers with 
 | `init`, `status` | Workspace, settings, llama.cpp folders, loaded model |
 | `save` | Changed conversations, projects and tasks, in one transaction |
 | `settings`, `previous` | Save a revision, read the one before |
+| `prepare` | Get a warm CLI ready while its next message is typed. Carries no draft text. |
 | `generate`, `compact`, `cancel`, `unload` | Reply, make room, stop, free memory |
 | `usage` | Token counts for a number of `days` or one `thread` |
 | `probe` | CLI sign-in |

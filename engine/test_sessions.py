@@ -79,7 +79,9 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(self.sessions.clear)
         self.enterContext(patch.object(agents, "DATA", self.root))
         self.enterContext(patch.object(agents, "sessions", self.sessions))
-        self.enterContext(patch.object(agents, "check", return_value={"ready": True}))
+        self.check = self.enterContext(
+            patch.object(agents, "check", return_value={"ready": True})
+        )
         self.enterContext(patch.object(agents, "binary", return_value="fixture"))
         self.enterContext(
             patch.object(
@@ -104,8 +106,17 @@ class SessionTests(unittest.TestCase):
         )
         self.scope = ("project", "conversation", 1)
 
-    def turn(self, name="codex", prompt="test", current=None, on_text=None):
-        stats, parts, stop = {}, [], threading.Event()
+    def prepare(self, name="codex", continuing=False, wait=True):
+        cfg = Settings(localOnly=False)
+        cfg.cli[name] = CLI(enabled=True, keepWarm=True)
+        agents.prepare(name, cfg, self.scope, continuing)
+        slot = self.sessions.cached
+        if wait:
+            slot.worker.join(10)
+        return slot
+
+    def turn(self, name="codex", prompt="test", current=None, on_text=None, stop=None):
+        stats, parts, stop = {}, [], stop or threading.Event()
 
         def send(kind, **data):
             parts.append(data["text"])
@@ -195,3 +206,126 @@ class SessionTests(unittest.TestCase):
         self.turn(on_text=lambda stop: self.sessions.clear())
         self.assertIsNone(self.sessions.cached)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_prepared_cli_only_has_the_message_left_to_send(self):
+        for name in ("codex", "claude", "antigravity"):
+            with self.subTest(provider=name):
+                self.check.reset_mock()
+                process = self.prepare(name).process
+                self.check.assert_called_once_with(name, include_version=False)
+                parts, stats = self.turn(name)
+                self.assertTrue(parts)
+                self.assertEqual(
+                    list(stats["cliTiming"]),
+                    ["preparedMs", "sentMs", "firstEventMs", "firstTextMs"],
+                )
+                self.assertIs(self.sessions.cached.process, process)
+                self.check.assert_called_once()
+                timing = self.turn(name)[1]["cliTiming"]
+                self.assertEqual(self.check.call_count, 2)
+                self.assertNotIn("preparedMs", timing)
+
+    def test_each_prepared_message_still_gets_its_own_session(self):
+        for name in ("codex", "antigravity"):
+            with self.subTest(provider=name):
+                self.sessions.clear()
+                opened = []
+                for _ in range(2):
+                    slot = self.prepare(name)
+                    folder, session = slot.next
+                    self.assertEqual(list(Path(folder).iterdir()), [])
+                    opened.append(str(session))
+                    self.turn(name)
+                    self.assertFalse(Path(folder).exists())
+                    self.assertIsNone(slot.next)
+                self.assertEqual(len(set(opened)), 2)
+                self.assertEqual(len(slot.process.sessions), 2)
+
+    def test_preparing_claude_never_carries_context_over(self):
+        self.turn("claude", "private")
+        used = self.sessions.cached.process.process
+        self.prepare("claude")
+        self.assertIsNotNone(used.poll())
+        self.assertEqual(self.turn("claude", "next")[0], ["1-next"])
+        self.prepare("claude", continuing=True)
+        history = "Earlier in this conversation:\n\nUser: next\n\nAssistant: 1-next"
+        prompt = history + "\n\nCurrent message:\n\nthird"
+        self.assertEqual(self.turn("claude", prompt, "third")[0], ["2-third"])
+
+    def test_history_added_after_preparing_is_sent_in_full(self):
+        self.turn("claude", "hi")
+        self.prepare("claude")
+        history = "Earlier in this conversation:\n\nUser: hi\n\nAssistant: 1-hi"
+        prompt = history + "\n\nCurrent message:\n\nnext"
+        self.prepare("claude", continuing=True)
+        self.assertEqual(self.turn("claude", prompt, "next")[0], ["1-" + prompt])
+
+    def test_sending_early_waits_for_the_same_process(self):
+        gate = threading.Event()
+        self.check.side_effect = lambda *_, **__: gate.wait(5) and {"ready": True}
+        slot = self.prepare(wait=False)
+        threading.Timer(0.2, gate.set).start()
+        timing = self.turn()[1]["cliTiming"]
+        self.assertGreaterEqual(timing["preparedMs"], 100)
+        self.assertIs(self.sessions.cached, slot)
+        self.check.assert_called_once()
+
+    def test_stopping_early_does_not_start_the_work_again(self):
+        gate, stop = threading.Event(), threading.Event()
+        self.check.side_effect = lambda *_, **__: gate.wait(5) and {"ready": True}
+        slot = self.prepare(wait=False)
+        threading.Timer(0.1, stop.set).start()
+        threading.Timer(0.3, gate.set).start()
+        self.assertEqual(self.turn(stop=stop)[0], [])
+        self.check.assert_called_once()
+        self.assertIsNone(slot.process)
+        self.assertIsNone(self.sessions.cached)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_typing_again_does_not_repeat_the_work(self):
+        slot = self.prepare()
+        self.assertIs(self.prepare(), slot)
+        self.check.assert_called_once()
+        slot.ready_at -= 10000
+        session = slot.next
+        self.prepare()
+        self.assertEqual(self.check.call_count, 2)
+        self.assertIs(slot.next, session)
+
+    def test_failed_preparation_is_reported_by_the_message(self):
+        self.check.return_value = {"ready": False}
+        slot = self.prepare()
+        self.assertTrue(slot.failed)
+        with self.assertRaisesRegex(ValueError, "Sign-in required"):
+            self.turn()
+        self.assertIsNone(self.sessions.cached)
+        self.check.return_value = {"ready": True}
+        self.assertIn("launchedMs", self.turn()[1]["cliTiming"])
+
+    def test_discarded_preparation_leaves_nothing_behind(self):
+        slot = self.prepare()
+        process = slot.process.process
+        self.sessions.clear()
+        self.assertIsNotNone(process.poll())
+        self.assertEqual(list(self.root.iterdir()), [])
+        gate = threading.Event()
+        self.check.side_effect = lambda *_, **__: gate.wait(5) and {"ready": True}
+        slot = self.prepare(wait=False)
+        threading.Timer(0.2, gate.set).start()
+        self.sessions.clear()
+        slot.worker.join(10)
+        self.assertIsNone(slot.process)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_one_shot_and_disabled_clis_are_never_prepared(self):
+        cfg = Settings(localOnly=False)
+        for cli, scope in (
+            (CLI(enabled=True), self.scope),
+            (CLI(keepWarm=True), self.scope),
+            (CLI(enabled=True, keepWarm=True), None),
+        ):
+            cfg.cli["codex"] = cli
+            agents.prepare("codex", cfg, scope)
+        agents.prepare("local", cfg, self.scope)
+        self.assertIsNone(self.sessions.cached)
+        self.check.assert_not_called()

@@ -171,6 +171,12 @@ def request(req, db, send):
         return usage.report(db, req.get("days", 30), req.get("thread", ""))
     if op == "status":
         return {"loaded": runtime.loaded(), "busy": busy}
+    if op == "prepare":
+        if not busy and req.get("rev") == rev:
+            agents.prepare(
+                req.get("provider"), cfg, scope_of(req), req.get("share") is True
+            )
+        return {}
     if op == "cancel":
         stop.set()
         return {}

@@ -83,6 +83,7 @@ type ChatProps = {
   draft: string;
   edit: (s: string) => void;
   send: (s: string, share?: boolean) => void;
+  prepare: (share: boolean) => void;
   loading: boolean;
   compacting: boolean;
   phase: string;
@@ -143,9 +144,14 @@ export function Chat(p: ChatProps) {
     viaCli &&
     (!!thread.summary ||
       thread.messages.some((m) => m.role === "assistant" && m.content));
+  const share = canInclude && includeHistory,
+    typing = viaCli && /^\s*[^\s/]/.test(p.draft);
+  useEffect(() => {
+    if (typing && !p.busy) p.prepare(share);
+  }, [typing, p.busy, p.provider, share]);
   function sendDraft() {
     sticky.current = true;
-    p.send(p.draft, canInclude && includeHistory);
+    p.send(p.draft, share);
     setIncludeHistory(false);
   }
   const [count, more] = useState(50),

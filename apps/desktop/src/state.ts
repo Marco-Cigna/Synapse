@@ -78,6 +78,8 @@ export type Message = {
     signInMs?: number;
     launchedMs?: number;
     reusedMs?: number;
+    preparedMs?: number;
+    sentMs?: number;
     firstEventMs?: number;
     firstTextMs?: number;
     receivedMs?: number;

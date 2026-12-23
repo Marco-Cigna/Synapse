@@ -10,7 +10,7 @@ Synapse 0.1 [installs from source](../README.md#install) on Windows 10 and 11.
 
 - Chat with a local GGUF model, see how much of its context window is in use and review the notes it keeps when a conversation gets long.
 - Track token use by reply, conversation, day and model.
-- Optionally send messages through the local Codex, Claude Code or Antigravity CLI. [Keep a CLI ready](INTEGRATION.md#keeping-a-cli-ready) for follow-up messages and stream replies as they arrive.
+- Optionally send messages through the local Codex, Claude Code or Antigravity CLI. [Keep a CLI ready](INTEGRATION.md#keeping-a-cli-ready) so that it starts while you type, and stream replies as they arrive.
 - Expand a CLI reply’s duration to see [when the process started and when the answer arrived](PERFORMANCE.md#local-cli-response-times).
 - Review a patch in a separate Git worktree, run tests and approve changes for a new local branch.
 

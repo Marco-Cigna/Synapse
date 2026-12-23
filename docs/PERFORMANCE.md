@@ -52,13 +52,38 @@ Expand the duration beside a new CLI reply to see how long each step took to rea
 | Sign-in checked | The CLI returned its account status |
 | CLI launched | Synapse prepared the temporary folder and started the process |
 | CLI reused | Synapse selected a compatible running process and rechecked sign-in |
-| First CLI event | The engine read the first JSON event, which may be setup information |
+| CLI prepared while typing | Sign-in, process and session were ready. Anything above 0 ms is time spent waiting for them to finish |
+| Message sent to CLI | The session was open and Synapse passed the message on |
+| First CLI event | The engine read the first JSON event after that, which may be setup information |
 | First reply text | The engine received the first non-blank answer text. Codex may deliver a whole message at once |
 | Text received by desktop | The window received that text, before rendering |
 
-Each reply shows either **CLI launched** or **CLI reused**. Engine timings start when the engine begins the CLI request. The desktop timing starts when the window dispatches it. Stopped and failed requests show only the steps they reached. Older messages may have only a total duration.
+Each reply shows **CLI launched**, **CLI reused** or **CLI prepared while typing**. The time between **Message sent to CLI** and **First reply text** belongs to the CLI and its provider. Engine timings start when the engine begins the CLI request. The desktop timing starts when the window dispatches it. Stopped and failed requests show only the steps they reached. Older messages may have only a total duration.
 
-For an authorised comparison, keep the CLI version, model, prompt and history setting fixed. Record each run separately. Use a rendering trace to measure when text appears on screen.
+For an authorised comparison, keep the CLI version, model, reasoning effort, prompt and history setting fixed. Codex reads your settings only with **Keep warm** on, so its reasoning effort can differ between the two modes. Record each run separately. Use a rendering trace to measure when text appears on screen.
+
+### What Keep warm saves
+
+[Keep warm](INTEGRATION.md#keeping-a-cli-ready) does the work before a message while you type it. When you start, the window sends the engine one request to prepare. The table shows the median milliseconds from that request until the CLI was ready, over two first starts and four follow-ups per CLI on 23 December 2026. No prompt was sent. Before each follow-up, the session was discarded as a finished message would do.
+
+| CLI | First message | Follow-up | Memory while idle |
+|---|---:|---:|---:|
+| Codex 0.166.0 | 797 | 193 | 38 MB |
+| Claude Code 2.1.354 | 365 | 562 | 163 MB |
+| Antigravity 1.6.3 | 3,173 | 749 | 148 MB |
+
+**What this shows.** If you type for longer than this, the message leaves at once. In these runs at most 0.1 ms of preparation was left. Claude Code takes longer for a follow-up because its previous process has to close first. Codex needs about 0.6 s more to connect to its provider, or 1.4 s after a first start, also in the background.
+
+**Live replies.** Codex and Claude Code each received five short sums through the engine on the same day and answered all of them correctly. The table shows the milliseconds from sending the message to the first text. "Not prepared" is a follow-up sent without typing first, as **Retry** does.
+
+| CLI | Keep warm off | Warm, not prepared | Warm, prepared |
+|---|---:|---:|---:|
+| Codex 0.166.0 | 6,741 | 3,815 and 4,323 | 2,488 and 2,962 |
+| Claude Code 2.1.354 | 2,030 | 2,509 | 1,280 and 1,328 |
+
+With earlier turns included, a prepared Claude Code took 1,181 ms. On average, preparation saved 1.3 s with Codex and 1.2 s with Claude Code. That is more than the steps before sending, because the CLI also finishes starting and connecting before the message arrives.
+
+These are single observations, too few to give a typical saving. With Keep warm off, Codex ignores your settings and used about 8,000 more input tokens, so its first figure is not a like-for-like comparison. What remains is mostly the provider's answer, which depends on the model, its settings and the provider's load. Antigravity has not been measured live with preparation.
 
 ## Still to measure
 

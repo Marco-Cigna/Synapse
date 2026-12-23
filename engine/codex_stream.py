@@ -38,7 +38,8 @@ def request(process, cancel, method, **params):
     return {}
 
 
-def turn(process, folder, prompt, model, cancel):
+def open_thread(process, folder, model, cancel):
+    """Open a fresh read-only thread. Codex connects to its provider as soon as it exists."""
     process.deadline = time.monotonic() + process.first_timeout
     if not process.sessions:
         request(
@@ -48,7 +49,7 @@ def turn(process, folder, prompt, model, cancel):
             clientInfo={"name": "synapse", "version": "0.1.0"},
         )
         if cancel.is_set():
-            return
+            return None
         process.rpc(method="initialized")
         config = request(process, cancel, "config/read", includeLayers=False).get(
             "config", {}
@@ -57,7 +58,6 @@ def turn(process, folder, prompt, model, cancel):
             name: {"enabled": False} for name in config.get("mcp_servers") or {}
         }
         del config
-        yield {"type": "ready"}
     start = request(
         process,
         cancel,
@@ -71,7 +71,7 @@ def turn(process, folder, prompt, model, cancel):
         **({"model": model} if model else {}),
     )
     if cancel.is_set():
-        return
+        return None
     thread = start.get("thread", {})
     tid = thread.get("id")
     if (
@@ -85,7 +85,12 @@ def turn(process, folder, prompt, model, cancel):
     ):
         raise ValueError("Codex did not open an isolated read-only thread.")
     process.sessions.add(tid)
-    yield {"type": "ready", "model": start.get("model")}
+    return {"id": tid, "model": start.get("model")}
+
+
+def turn(process, thread, prompt, cancel):
+    process.deadline = time.monotonic() + process.first_timeout
+    tid = thread["id"]
     result = request(
         process,
         cancel,
@@ -98,6 +103,7 @@ def turn(process, folder, prompt, model, cancel):
         return
     if not turn_id:
         raise ValueError("Codex did not start the turn.")
+    yield {"type": "ready", "model": thread["model"]}
     streamed = set()
     for event in incoming(process, cancel):
         data = event.get("params") or {}

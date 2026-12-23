@@ -79,7 +79,7 @@ Input always includes cached tokens. A count that a provider does not report is 
 - Cost is an estimate made by the CLI. Your bill comes from the provider.
 - The adapters have handled live usage events. Independent checks against provider account statements are still pending.
 
-Select **Include earlier turns** below your draft to share earlier exchanges and compacted notes for that message. The option resets after sending or switching providers. With [Keep warm](INTEGRATION.md#keeping-a-cli-ready) enabled, Claude Code can continue a matching conversation in memory. Messages without that selection always start with fresh context.
+Select **Include earlier turns** below your draft to share earlier exchanges and compacted notes for that message. The option resets after sending or switching providers. With [Keep warm](INTEGRATION.md#keeping-a-cli-ready) enabled, Claude Code can continue a matching conversation in memory if you select the option before you start typing. Messages without that selection always start with fresh context.
 
 ## What is stored
 
