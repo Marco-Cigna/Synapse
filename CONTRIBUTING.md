@@ -80,7 +80,7 @@ It uses `.venv` at the top of the repository and the same data folder as an inst
 | `apps/desktop/src-tauri` | Desktop window. It starts the engine and passes messages. |
 | `engine` | Python worker: models, context, usage, CLIs, patch review |
 | `docs/profiles` | Settings and event schemas. Refresh them with `python tools/schemas.py`. |
-| `tools` | Installer and benchmark |
+| `tools` | Installer, benchmark and rollback check |
 
 ## Rules
 
@@ -89,6 +89,7 @@ It uses `.venv` at the top of the repository and the same data folder as an inst
 - **Say what is known.** Show an estimate as an estimate. Leave a count blank if the provider did not report it.
 - **Works on other PCs.** Defaults must not assume a graphics card, a drive letter or an installed CLI.
 - Python is formatted with `ruff format`, TypeScript and CSS with Prettier, Rust with `rustfmt`.
+- After changing what is stored, [add a database step](docs/DATA.md#changing-what-is-stored) and run `python tools/rollback.py`. It opens the same data with this version and with each earlier release, in both directions.
 - After changing `engine/requirements.in`, regenerate `requirements.txt` with the command at the top of that file.
 
 Contributions are released under the project's [MIT licence](LICENSE).

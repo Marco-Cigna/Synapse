@@ -5,16 +5,18 @@ import time
 from contextlib import closing
 
 # Input always includes cached tokens. NULL means the provider did not report it.
-TABLES = """CREATE TABLE IF NOT EXISTS usage(
+TABLES = (
+    """CREATE TABLE IF NOT EXISTS usage(
     id INTEGER PRIMARY KEY, at INTEGER NOT NULL, provider TEXT NOT NULL,
     model TEXT NOT NULL, cloud INTEGER NOT NULL, kind TEXT NOT NULL,
     thread TEXT NOT NULL, status TEXT NOT NULL, input INTEGER, cached INTEGER,
-    output INTEGER, reasoning INTEGER, cost REAL, seconds REAL);
-CREATE INDEX IF NOT EXISTS usage_at ON usage(at);
-CREATE INDEX IF NOT EXISTS usage_thread ON usage(thread);
-CREATE TABLE IF NOT EXISTS limits(
+    output INTEGER, reasoning INTEGER, cost REAL, seconds REAL)""",
+    "CREATE INDEX IF NOT EXISTS usage_at ON usage(at)",
+    "CREATE INDEX IF NOT EXISTS usage_thread ON usage(thread)",
+    """CREATE TABLE IF NOT EXISTS limits(
     provider TEXT, kind TEXT, status TEXT, used REAL, resets INTEGER,
-    PRIMARY KEY(provider, kind));"""
+    PRIMARY KEY(provider, kind))""",
+)
 COUNTS = ("input", "cached", "output", "reasoning", "cost")
 TOTALS = "count(*) requests," + ",".join(f"sum({k}) {k}" for k in COUNTS)
 

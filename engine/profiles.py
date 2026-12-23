@@ -2,11 +2,9 @@
 
 import json
 import os
-import sqlite3
 from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-import usage
 
 
 def machine():
@@ -123,76 +121,23 @@ class Event(Strict):
     data: dict
 
 
-def initdb(folder=DATA):
-    folder.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(folder / "synapse.sqlite", timeout=5)
-    db.executescript("""CREATE TABLE IF NOT EXISTS profiles(rev INTEGER PRIMARY KEY, payload TEXT);
-    CREATE TABLE IF NOT EXISTS items(kind TEXT, id TEXT, payload TEXT NOT NULL, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY, payload TEXT);
-    INSERT OR IGNORE INTO workspace VALUES(1,'{}');""")
-    db.executescript(usage.TABLES)
-    if not db.execute("SELECT 1 FROM profiles").fetchone():
-        db.execute(
-            "INSERT INTO profiles(payload) VALUES(?)", (Settings().model_dump_json(),)
-        )
-        db.commit()
-    return db
+def payload(settings):
+    """What is stored. 0.1 refuses a setting it does not know, so leave out Keep warm
+    wherever it is off."""
+    off = {name: {"keepWarm"} for name, cli in settings.cli.items() if not cli.keepWarm}
+    return settings.model_dump_json(exclude={"cli": off})
 
 
-COLLECTIONS = ("threads", "projects", "tasks")
-
-
-def workspace(db):
-    obj = json.loads(
-        db.execute("SELECT payload FROM workspace WHERE id=1").fetchone()[0]
-    )
-    if obj.pop("_layout", None) != 2:
-        return obj
-    data = {
-        (kind, key): payload
-        for kind, key, payload in db.execute("SELECT kind,id,payload FROM items")
-    }
-    for kind in COLLECTIONS:
-        obj[kind] = [json.loads(data[kind, key]) for key in obj[kind]]
-    return obj
-
-
-def sync(db, order, changed):
-    # Manifest and changed objects are one atomic transaction. An interrupted
-    # save can never point the active conversation at an incomplete record.
-    if order["current"] not in order["threads"]:
-        raise ValueError("Unknown active conversation")
-    with db:
-        for kind in COLLECTIONS:
-            rows = changed[kind]
-            if rows:
-                db.executemany(
-                    """INSERT INTO items VALUES(?,?,?)
-                   ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload
-                   WHERE items.payload<>excluded.payload""",
-                    (
-                        (kind, row["id"], json.dumps(row, ensure_ascii=False))
-                        for row in rows
-                    ),
-                )
-            ids = {
-                key
-                for (key,) in db.execute("SELECT id FROM items WHERE kind=?", (kind,))
-            }
-            if set(order[kind]) - ids:
-                raise ValueError("Missing workspace record")
-        payload = json.dumps(dict(order, _layout=2), ensure_ascii=False)
-        db.execute(
-            "UPDATE workspace SET payload=? WHERE id=1 AND payload<>?",
-            (payload, payload),
-        )
+def stored(text):
+    """Settings from the database. A newer Synapse may have added some that are not known."""
+    return Settings.model_validate_json(text, extra="ignore")
 
 
 def current(db):
     n, s = db.execute(
         "SELECT rev,payload FROM profiles ORDER BY rev DESC LIMIT 1"
     ).fetchone()
-    return n, Settings.model_validate_json(s)
+    return n, stored(s)
 
 
 def update(db, rev, obj):
@@ -201,5 +146,5 @@ def update(db, rev, obj):
         db.execute("BEGIN IMMEDIATE")
         if rev != current(db)[0]:
             raise ValueError("Settings changed. Reload before saving.")
-        db.execute("INSERT INTO profiles(payload) VALUES(?)", (s.model_dump_json(),))
+        db.execute("INSERT INTO profiles(payload) VALUES(?)", (payload(s),))
     return {"rev": rev + 1, "settings": s.model_dump()}

@@ -40,7 +40,6 @@ if (!$Config) {
 $machine = [pscustomobject]@{}
 if ($Config) { $machine = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json }
 $destination = if ($machine.install) { $machine.install } else { Split-Path $installed }
-$data = if ($machine.data) { $machine.data } else { Join-Path $appData 'data' }
 $target = Join-Path $destination 'Synapse.exe'
 foreach ($item in $machine.env.PSObject.Properties) {
     $value = if ($item.Name -eq 'PATH') { "$($item.Value);$env:PATH" } else { $item.Value }
@@ -100,15 +99,11 @@ try {
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $engine = Join-Path $destination 'engine'
 if (Test-Path -LiteralPath $target) {
-    # An older version cannot read settings saved by a newer one, so its database is
-    # kept beside it for a rollback.
+    # Kept for a rollback. The engine copies the database itself before it changes it.
     $previous = Join-Path $destination 'previous'
     if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
     New-Item -ItemType Directory -Path $previous | Out-Null
     Copy-Item -LiteralPath $target, $engine -Destination $previous -Recurse
-    if (Test-Path -LiteralPath "$data\synapse.sqlite") {
-        Copy-Item -LiteralPath "$data\synapse.sqlite" -Destination "$data\synapse.previous.sqlite"
-    }
 }
 Copy-Item -LiteralPath "$build\release\synapse.exe" -Destination $target
 if (Test-Path -LiteralPath $engine) { Remove-Item -LiteralPath $engine -Recurse -Force }

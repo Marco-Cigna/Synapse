@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
-import agents, inference, profiles, worker, workflow
+import agents, inference, profiles, store, worker, workflow
 from cli_sessions import Sessions
 from cli_transport import CliProcess
 from test_cli import FAKE, NOTICE
@@ -23,7 +23,7 @@ ENGINE = Path(__file__).resolve().parent
 class RouteTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.db = profiles.initdb(self.root)
+        self.db = store.initdb(self.root)
         self.addCleanup(self.db.close)
         self.cfg = profiles.Settings(localOnly=False)
         self.cfg.models["local"] = profiles.Local(

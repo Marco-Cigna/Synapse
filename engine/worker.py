@@ -15,19 +15,9 @@ os.environ.update(
 for key in list(os.environ):
     if key.startswith(("OPENAI_", "LANGSMITH_", "ANTHROPIC_", "LANGCHAIN_API")):
         os.environ.pop(key, None)
-from profiles import (
-    DATA,
-    RUNTIMES,
-    Settings,
-    Event,
-    initdb,
-    current,
-    update,
-    workspace,
-    sync,
-)
+from profiles import DATA, RUNTIMES, Settings, Event, current, stored, update
 from inference import Runtime
-import agents, quota, review, usage, workflow
+import agents, quota, review, store, usage, workflow
 from pydantic import ValidationError
 
 write_lock = threading.Lock()
@@ -155,14 +145,14 @@ def request(req, db, send):
     op = req.get("op")
     busy = running is not None and running.is_alive()
     if op == "save":
-        sync(db, req["order"], req["changed"])
+        store.sync(db, req["order"], req["changed"])
         return {}
     rev, cfg = current(db)
     if op == "init":
         return {
             "settings": cfg.model_dump(),
             "rev": rev,
-            "workspace": workspace(db),
+            "workspace": store.workspace(db),
             "loaded": runtime.loaded(),
             "runtimes": {
                 name: {
@@ -182,7 +172,7 @@ def request(req, db, send):
         ).fetchone()
         if not item:
             raise ValueError("No prior revision")
-        return {"settings": json.loads(item[0])}
+        return {"settings": stored(item[0]).model_dump()}
 
     if op == "usage":
         days, thread = req.get("days", 30), req.get("thread", "")
@@ -266,7 +256,12 @@ def main():
     from lifetime import guard_children
 
     guard_children()
-    db = initdb()
+    try:
+        db = store.initdb()
+    except (OSError, sqlite3.Error) as e:
+        sys.exit(f"The conversation database could not be opened: {e}")
+    except ValueError as e:
+        sys.exit(str(e))
 
     def maintain():
         while True:

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import agents, profiles, review, worker
+import agents, profiles, review, store, worker
 
 
 class EngineTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class EngineTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.db = profiles.initdb(self.root)
+        self.db = store.initdb(self.root)
         self.addCleanup(self.db.close)
         self.cfg = profiles.current(self.db)[1]
 
@@ -55,7 +55,7 @@ class EngineTests(unittest.TestCase):
             "save", order=order, changed={"threads": [], "tasks": [], "projects": []}
         )
         self.assertEqual(self.db.total_changes, count + 1)
-        other = profiles.initdb(self.root)
+        other = store.initdb(self.root)
         self.addCleanup(other.close)
         self.assertEqual(worker.request({"op": "init"}, other, None)["workspace"], obj)
 

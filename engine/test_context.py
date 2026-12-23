@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-import agents, context, inference, profiles, quota, usage, worker, workflow
+import agents, context, inference, profiles, quota, store, usage, worker, workflow
 
 
 def words(n, name="word"):
@@ -268,7 +268,7 @@ class LedgerTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.db = profiles.initdb(self.root)
+        self.db = store.initdb(self.root)
         self.addCleanup(self.db.close)
 
     def generate(self, name, run, **req):

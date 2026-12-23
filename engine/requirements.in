@@ -2,4 +2,4 @@
 langchain
 langchain-openai
 langgraph
-pydantic>=2
+pydantic>=2.12

@@ -59,7 +59,7 @@ Running a project's tests runs its code with your Windows permissions. Only do t
 
 ## Update, move or roll back
 
-Run the install command again to update. Close Synapse first. The previous program is kept in the `previous` folder and its database as `synapse.previous.sqlite`, because an older version cannot read newer settings.
+Run the install command again to update. Close Synapse first. The program you had before is kept in the `previous` folder. [Your data stays](docs/DATA.md#update-or-go-back) when you update and when you go back.
 
 To use other folders, copy [machine.example.json](docs/profiles/machine.example.json) to `synapse.local.json`, keep the lines you need and run the installer again. Git ignores that file.
 
