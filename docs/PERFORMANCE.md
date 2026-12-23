@@ -57,7 +57,7 @@ Expand the duration beside a new CLI reply to see how long each step took to rea
 | First CLI event | The engine read the first JSON event after that, which may be setup information |
 | First reply text | The engine received the first non-blank answer text. Codex may deliver a whole message at once |
 | Text received by desktop | The window received that text, before rendering |
-| Text on screen | The window drew that text |
+| Text on screen | Approximate time the text appeared, measured with a timer after rendering |
 
 Each reply shows **CLI launched**, **CLI reused** or **CLI prepared while typing**. The time between **Message sent to CLI** and **First reply text** belongs to the CLI and its provider. Engine timings start when the engine begins the CLI request. The desktop timing starts when the window dispatches it. Stopped and failed requests show only the steps they reached. Older messages may have only a total duration.
 

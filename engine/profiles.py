@@ -129,11 +129,19 @@ class Event(Strict):
     data: dict
 
 
-def payload(settings):
-    """What is stored. 0.1 refuses a setting it does not know, so leave out Keep warm
-    wherever it is off."""
+def payload(settings, last="{}"):
+    """What is stored. Settings that a newer Synapse added to the last revision stay in it.
+
+    0.1 refuses a setting it does not know, so leave out Keep warm wherever it is off."""
     off = {name: {"keepWarm"} for name, cli in settings.cli.items() if not cli.keepWarm}
-    return settings.model_dump_json(exclude={"cli": off})
+    data, last = settings.model_dump(exclude={"cli": off}), json.loads(last)
+    parts = [(data, last, Settings)]
+    for group, kind in (("models", Local), ("cli", CLI)):
+        for name, row in data[group].items():
+            parts.append((row, last.get(group, {}).get(name, {}), kind))
+    for row, old, kind in parts:
+        row.update({k: v for k, v in old.items() if k not in kind.model_fields})
+    return json.dumps(data)
 
 
 def stored(text):
@@ -141,18 +149,23 @@ def stored(text):
     return Settings.model_validate_json(text, extra="ignore")
 
 
-def current(db):
-    n, s = db.execute(
+def newest(db):
+    return db.execute(
         "SELECT rev,payload FROM profiles ORDER BY rev DESC LIMIT 1"
     ).fetchone()
-    return n, stored(s)
+
+
+def current(db):
+    rev, text = newest(db)
+    return rev, stored(text)
 
 
 def update(db, rev, obj):
     s = Settings.model_validate(obj)
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if rev != current(db)[0]:
+        last, text = newest(db)
+        if rev != last:
             raise ValueError("Settings changed. Reload before saving.")
-        db.execute("INSERT INTO profiles(payload) VALUES(?)", (payload(s),))
+        db.execute("INSERT INTO profiles(payload) VALUES(?)", (payload(s, text),))
     return {"rev": rev + 1, "settings": s.model_dump()}

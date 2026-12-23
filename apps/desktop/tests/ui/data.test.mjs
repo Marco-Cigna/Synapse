@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { open } from "./harness.mjs";
 
@@ -33,7 +35,7 @@ test("conversations are exported and deleted, on screen and on disk", async (t) 
   const text = await readFile(join(app.folder, suggested), "utf8");
   assert.match(
     text,
-    /^# Where is the walrus\?\n\n## You\n\nWhere is the walrus\?/,
+    /^# Where is the walrus\?\n\n## You · [-\d]+ [:\d]+\n\nWhere is the walrus\?/,
   );
 
   assert.ok((await app.stored()).includes("walrus"));
@@ -56,6 +58,60 @@ test("conversations are exported and deleted, on screen and on disk", async (t) 
   await app.until(() => document.querySelector(".amber[role=status]"));
   await app.load();
   assert.deepEqual(await app.run(titles), ["Still working?"]);
+  assert.ok(!(await app.text()).includes("Save failed"));
+  assert.deepEqual(app.problems, []);
+});
+
+test("a task made from a deleted conversation stays, and the window says so", async (t) => {
+  const app = await open(t);
+  await app.message("Where is the walrus?");
+  await app.until(() => document.querySelector(".amber[role=status]"));
+  await app.click("Make task");
+  await app.click("Add to queue");
+  await app.click("Original conversation");
+  await app.click("Export or delete conversation");
+  await app.click("Delete conversation…");
+  assert.match(
+    await app.text(),
+    /1 task made from this conversation will stay/,
+  );
+  await app.click("Delete conversation");
+  await app.until(toast, "Conversation deleted");
+  assert.deepEqual(await app.run(titles), ["Where is the walrus?"]);
+  await app.click("Tasks");
+  await app.until(() => document.querySelector(".inspector"));
+  assert.ok(!(await app.text()).includes("Original conversation"));
+  assert.deepEqual(app.problems, []);
+});
+
+test("an export never leaves out something that could not be stored", async (t) => {
+  const app = await open(t, {
+      commands: { pick: ({ save }) => join(app.folder, save) },
+    }),
+    change = (sql) => {
+      const db = new DatabaseSync(join(app.data, "synapse.sqlite"));
+      try {
+        db.exec("PRAGMA busy_timeout = 5000");
+        db.exec(sql);
+      } finally {
+        db.close();
+      }
+    },
+    alert = () => document.querySelector("dialog [role=alert]")?.innerText;
+  change(
+    "CREATE TRIGGER t BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'No space'); END",
+  );
+  await app.message("Is this stored?");
+  await app.until(() => document.body.innerText.includes("Save failed"));
+  await app.click("Export or delete conversation");
+  await app.click("Export Markdown");
+  assert.equal(await app.until(alert), "No space");
+  const file = join(app.folder, "Is this stored.md");
+  assert.ok(!existsSync(file));
+  change("DROP TRIGGER t");
+  await app.click("Export Markdown");
+  await app.until(toast, "Exported to");
+  assert.match(await readFile(file, "utf8"), /Is this stored\?/);
   assert.ok(!(await app.text()).includes("Save failed"));
   assert.deepEqual(app.problems, []);
 });

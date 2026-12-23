@@ -63,11 +63,12 @@ const stop = (name) =>
   powershell(
     `Get-Process | Where-Object { $_.Name -like '${name}' -and $_.Path -like "$env:FOLDER*" } | Stop-Process -Force`,
   );
-const port = () => join(folder, "browser/EBWebView/DevToolsActivePort");
+const profile = () => join(env.WEBVIEW2_USER_DATA_FOLDER, "EBWebView");
+const port = () => join(profile(), "DevToolsActivePort");
 
 /** The page of the running app. */
 async function attach(seconds) {
-  const cdp = await connect(join(folder, "browser/EBWebView"), seconds);
+  const cdp = await connect(profile(), seconds);
   let page;
   for (let tries = 0; !page && tries < 100; tries++) {
     const { targetInfos } = await cdp.send("Target.getTargets");
@@ -84,7 +85,7 @@ async function attach(seconds) {
   return app;
 }
 async function launch() {
-  await rm(port(), { force: true });
+  env.WEBVIEW2_USER_DATA_FOLDER = await mkdtemp(join(folder, "browser-"));
   const program = start(`"${join(home, "synapse.exe")}"`),
     app = await attach();
   app.exit = async () => {
@@ -99,11 +100,11 @@ async function launch() {
 async function version(app) {
   await app.click("Settings");
   await app.click("About & updates");
-  return app.run(
+  return app.until(
     () =>
       document
-        .querySelector("details[open]")
-        .innerText.match(/Synapse (\S+)/)[1],
+        .querySelector("details[open] .about strong")
+        ?.innerText.match(/^Synapse (\d\S*)$/)?.[1],
   );
 }
 const says = (text) => document.body.innerText.includes(text);
@@ -124,7 +125,6 @@ before(async () => {
     TEMP: join(folder, "temp"),
     TMP: join(folder, "temp"),
     PATH: join(SystemRoot, "System32"),
-    WEBVIEW2_USER_DATA_FOLDER: join(folder, "browser"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0",
   };
   for (const path of [env.LOCALAPPDATA, env.APPDATA, env.TEMP])
@@ -272,16 +272,35 @@ test("an update that cannot finish leaves the old version working", async () => 
   await new Promise((r) => lock.stdout.once("data", r));
   assert.equal(await install(newer), 2);
   lock.kill();
+  const backup = join(home, "synapse.old");
+  assert.deepEqual(existsSync(backup) ? await readdir(backup) : [], []);
+  assert.ok(!existsSync(backup), (await readdir(home)).join(", "));
   // The new program is in place, but Windows refuses the folders of the new engine.
   const everyone = "*S-1-1-0";
   await run("icacls.exe", [home, "/deny", `${everyone}:(CI)(NP)(IO)(AD)`]);
-  assert.equal(await install(newer), 2);
-  await run("icacls.exe", [home, "/remove:d", everyone]);
-  assert.ok(!existsSync(join(home, "engine.old")));
+  try {
+    assert.equal(await install(newer), 2);
+  } finally {
+    await run("icacls.exe", [home, "/remove:d", everyone]);
+  }
+  assert.deepEqual(existsSync(backup) ? await readdir(backup) : [], []);
+  assert.ok(!existsSync(backup), (await readdir(home)).join(", "));
   const app = await launch();
   assert.equal(await version(app), older);
   assert.ok(await app.run(kept));
   await app.exit();
+});
+
+test("unrelated backups survive setup", async () => {
+  for (const name of ["engine.old", "synapse.old"]) {
+    const backup = join(home, name);
+    await mkdir(backup);
+    const sentinel = join(backup, "mine.txt");
+    await writeFile(sentinel, "mine");
+    assert.equal(await install(older), name === "engine.old" ? 0 : 2);
+    assert.equal(await readFile(sentinel, "utf8"), "mine");
+    await rm(backup, { recursive: true });
+  }
 });
 
 test("a folder of something else is left alone", async () => {

@@ -85,15 +85,25 @@ class VersionTests(StoreTests):
                 with self.assertRaises(OSError):
                     self.open()
         self.assertEqual((self.root / store.NAME).read_bytes(), before)
+        self.assertFalse(list(self.root.glob("*.part")))
 
     def test_an_older_synapse_opens_a_newer_version_of_the_same_format(self):
-        with self.step("ALTER TABLE usage ADD COLUMN note TEXT"):
+        tables = "usage", "limits", "items", "profiles", "workspace"
+        with self.step(*(f"ALTER TABLE {t} ADD COLUMN note TEXT" for t in tables)):
             self.open().close()
         self.assertEqual((self.version(), self.version(store.PREVIOUS)), (101, 0))
         db = self.open()
-        self.assertEqual(len(self.ask("init", db)["workspace"]["threads"]), 2)
+        state = self.ask("init", db)
+        self.assertEqual(len(state["workspace"]["threads"]), 2)
         row = dict(provider="local", model="Test", cloud=False, kind="generate")
         usage.record(self.root, {}, thread="t1", status="done", seconds=1, **row)
+        usage.renew(self.root, "codex", [("Weekly limit", "allowed", 0.1, None)])
+        self.ask("settings", db, rev=state["rev"], settings=state["settings"])
+        order = {k: [x["id"] for x in state["workspace"][k]] for k in NONE}
+        order.update(current="t2", paused=True)
+        new = {**state["workspace"]["threads"][0], "title": "Renamed"}
+        self.ask("save", db, order=order, changed={**NONE, "threads": [new]})
+        self.assertIn(new, store.workspace(db)["threads"])
         self.assertEqual(self.version(), 101)
 
     def test_a_newer_format_is_refused_and_the_copy_still_opens(self):
@@ -143,6 +153,28 @@ class VersionTests(StoreTests):
         self.ask("settings", db, rev=rev + 1, settings=settings.model_dump())
         self.assertNotIn("later", self.ask("previous", db)["settings"])
 
+    def test_settings_of_a_newer_synapse_survive_a_save(self):
+        db = self.open()
+        rev, settings = profiles.current(db)
+        data = settings.model_dump()
+        gone = {**data["models"]["local"], "label": "Removed", "later": 3}
+        data["models"]["removed"] = gone
+        data.update(later=1)
+        data["models"]["local"].update(later=2)
+        data["cli"]["codex"].update(later={"deep": True}, keepWarm=True)
+        with db:
+            db.execute("INSERT INTO profiles(payload) VALUES(?)", (json.dumps(data),))
+        known = {**settings.model_dump(), "instructions": "Changed."}
+        self.ask("settings", db, rev=rev + 1, settings=known)
+        saved = json.loads(profiles.newest(db)[1])
+        self.assertEqual(saved["instructions"], "Changed.")
+        self.assertEqual(saved["later"], 1)
+        self.assertEqual(list(saved["models"]), ["local"])
+        self.assertEqual(saved["models"]["local"]["later"], 2)
+        self.assertEqual(saved["cli"]["codex"]["later"], {"deep": True})
+        # A known setting is never taken from the last revision.
+        self.assertNotIn("keepWarm", saved["cli"]["codex"])
+
     def test_0_1_never_sees_a_setting_it_would_refuse(self):
         settings = profiles.Settings(localOnly=False)
         self.assertNotIn("keepWarm", profiles.payload(settings))
@@ -187,6 +219,22 @@ class DeleteTests(StoreTests):
         self.assertEqual([t["id"] for t in left["threads"]], ["t2"])
         self.assertEqual((left["current"], left["tasks"]), ("t2", []))
 
+    def test_a_task_forgets_the_deleted_conversation_it_came_from(self):
+        with closing(sqlite3.connect(self.root / store.NAME)) as raw, raw:
+            raw.execute(
+                """UPDATE items SET payload=json_set(payload,'$.thread','t2',
+                '$.origin','t1') WHERE kind='tasks'"""
+            )
+        db = self.open()
+        self.ask("delete", db, **self.order(db, threads=["t1"]))
+        with closing(sqlite3.connect(self.root / store.PREVIOUS)) as copy:
+            for each in (db, copy):
+                (task,) = store.workspace(each)["tasks"]
+                self.assertEqual(
+                    (task["title"], task["thread"]), ("Compare teas", "t2")
+                )
+                self.assertNotIn("origin", task)
+
     def test_a_project_goes_with_its_conversations_and_tasks(self):
         db = self.open()
         gone = {"projects": ["p1"], "threads": ["t1"], "tasks": ["KIT-1-0000"]}
@@ -201,13 +249,17 @@ class DeleteTests(StoreTests):
         req = self.order(db, threads=["t1"], tasks=["KIT-1-0000"])
         req["gone"]["threads"] = ["t1", "t2"]
         req["order"].update(threads=["t3"], current="t3")
-        self.ask("delete", db, **{**req, "changed": {**NONE, "threads": [fresh]}})
+        done = self.ask(
+            "delete", db, **{**req, "changed": {**NONE, "threads": [fresh]}}
+        )
+        self.assertEqual(done, {"warning": None})
         self.assertEqual(store.workspace(db)["threads"], [fresh])
         # Nothing is left in the copy, so there is no reason to keep it.
         self.assertFalse((self.root / store.PREVIOUS).exists())
 
     def test_a_refused_delete_changes_nothing(self):
         db = self.open()
+        copy = (self.root / store.PREVIOUS).read_bytes()
         req = self.order(db, threads=["t1"], tasks=["KIT-1-0000"])
         req["order"]["threads"].append("t1")
         with self.assertRaisesRegex(ValueError, "still in use"):
@@ -217,13 +269,19 @@ class DeleteTests(StoreTests):
                 with self.assertRaisesRegex(ValueError, "Finish the active run"):
                     self.ask(op, db, **self.order(db, threads=["t1"]))
         self.assertEqual(len(store.workspace(db)["threads"]), 2)
+        self.assertEqual((self.root / store.PREVIOUS).read_bytes(), copy)
 
     def test_a_copy_that_cannot_be_edited_is_removed(self):
+        db, copy = self.open(), self.root / store.PREVIOUS
         for content in (b"not a database", b""):
-            db = self.open()
-            (self.root / store.PREVIOUS).write_bytes(content)
-            self.ask("delete", db, **self.order(db, tasks=["KIT-1-0000"]))
-            self.assertFalse((self.root / store.PREVIOUS).exists())
+            copy.write_bytes(content)
+            done = self.ask("delete", db, **self.order(db, tasks=["KIT-1-0000"]))
+            self.assertIn("so it was removed", done["warning"])
+            self.assertFalse(copy.exists())
+        copy.write_bytes(b"not a database")
+        with copy.open():
+            done = self.ask("delete", db, **self.order(db, tasks=["KIT-1-0000"]))
+        self.assertIn(f"Delete {copy} yourself", done["warning"])
 
     def test_reviews_go_with_their_task_and_branches_stay(self):
         project = self.root / "project"
@@ -269,8 +327,10 @@ class DeleteTests(StoreTests):
         with (folder / "open.txt").open("w"):
             result = self.ask("delete", db, **self.order(db, tasks=["KIT-1-0000"]))
         self.assertIn("another program", result["warning"])
-        result = self.ask("delete", db, **self.order(db, threads=["t1"]))
-        self.assertEqual(result, {"warning": None})
+        # A fault in one place does not stop the others from being cleaned.
+        with patch.object(store, "compact", return_value="No space."):
+            result = self.ask("delete", db, **self.order(db, threads=["t1"]))
+        self.assertEqual(result, {"warning": "Deleted. No space."})
         self.assertFalse(folder.exists())
 
     def test_usage_is_deleted_by_age_or_completely(self):
@@ -329,6 +389,7 @@ class ExportTests(StoreTests):
         self.assertEqual(data["threads"], [whole["threads"][1]])
         self.assertEqual(data["tasks"], whole["tasks"])
         self.assertEqual(data["projects"], [whole["projects"][0]])
+        self.assertEqual(json.loads(self.save("Tea.json", "threads", "t1")), data)
 
     def test_usage_as_a_table(self):
         row = dict(provider="codex", model="=2+2", cloud=True, kind="generate")

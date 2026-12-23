@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -14,7 +15,8 @@ static class Claude
             Console.WriteLine(@"{""loggedIn"": true, ""apiProvider"": ""firstParty""}");
             return;
         }
-        Console.In.ReadToEnd();
+        string folder = AppDomain.CurrentDomain.BaseDirectory;
+        File.AppendAllText(Path.Combine(folder, "sent.txt"), Console.In.ReadToEnd());
         for (int i = 0; i < 100; i++)
         {
             long time;

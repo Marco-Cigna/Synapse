@@ -41,6 +41,12 @@ CLAUDE = (
 
 # Antigravity sends this notice as reply text and ends the turn as if it had answered.
 USED_UP = re.compile(r"\s*\u26a0\W*([\w ]{0,40}\bquota reached\..*)", re.S)
+# The ends of an ACP turn that leave a reply unfinished.
+UNFINISHED = {
+    "refusal": "Antigravity declined to answer.",
+    "max_turn_requests": "Antigravity stopped before it had finished.",
+    "cancelled": "Antigravity stopped before it had finished.",
+}
 
 
 def folders():
@@ -68,17 +74,22 @@ def binary(name):
     raise ValueError(f"{name} CLI missing. Check your installation.")
 
 
+def empty_folder():
+    return tempfile.TemporaryDirectory(dir=DATA, ignore_cleanup_errors=True)
+
+
 def probe(name, *args, timeout=12):
     """Run one of a CLI's own status commands. None of them sends a prompt."""
-    return subprocess.run(
-        [binary(name), *args],
-        env=cleanenv(NETWORK),
-        cwd=DATA,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        timeout=timeout,
-        creationflags=NO_WINDOW,
-    )
+    with empty_folder() as folder:
+        return subprocess.run(
+            [binary(name), *args],
+            env=cleanenv(NETWORK),
+            cwd=folder,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            creationflags=NO_WINDOW,
+        )
 
 
 def check(name, *, include_version=True):
@@ -120,6 +131,7 @@ def argv(name, path, model):
             "exec",
             "--ignore-user-config",
             "--ignore-rules",
+            "--skip-git-repo-check",
             "--ephemeral",
             "--json",
             "--sandbox",
@@ -160,16 +172,44 @@ def read_event(name, e, started):
                 )
             return "" if started else e.get("result", "")
     else:
+        reason = (e.get("result") or {}).get("stopReason")
+        if reason in UNFINISHED:
+            raise ValueError(UNFINISHED[reason])
         u = e.get("params", {}).get("update", {})
         if u.get("sessionUpdate") == "agent_message_chunk":
-            text = u.get("content", {}).get("text", "")
-            notice = not started and USED_UP.match(text)
-            if notice:
-                raise ValueError(
-                    f"Antigravity: {notice[1].strip()} Open Usage to see each limit."
-                )
-            return text
+            return u.get("content", {}).get("text", "")
     return ""
+
+
+def without_notice(events):
+    """Fail if the whole reply is the notice about a used-up quota.
+
+    It can arrive in pieces, so a reply that starts like it is held back until it is clear."""
+    held, text = [], ""
+    for event in events:
+        part = "" if held is None else read_event("antigravity", event, False)
+        if not part:
+            yield event
+            continue
+        held.append(event)
+        text += part
+        begins = "\u26a0".startswith(text.strip()[:1]) and len(text) < 80
+        if not begins and not USED_UP.match(text):
+            yield from held
+            held = None
+    if held:
+        notice = USED_UP.match(text)
+        if notice:
+            raise ValueError(
+                f"Antigravity: {notice[1].strip()} Open Usage to see each limit."
+            )
+        yield from held
+
+
+def prompt_size(counts, uncached, *cached):
+    """Everything the model read. A cache count is left out when nothing was cached."""
+    if number(counts.get(uncached)) is not None:
+        return sum(number(counts.get(key)) or 0 for key in (uncached, *cached))
 
 
 def read_usage(name, e, stats):
@@ -211,30 +251,36 @@ def read_usage(name, e, stats):
             )
             # Codex sums every model call in a turn, so the total only equals the
             # context when it answered without using a tool.
-            if "input" in stats and not stats.get("steps"):
-                stats["used"] = stats["input"] + stats.get("output", 0)
+            if {"input", "output"} <= stats.keys() and not stats.get("steps"):
+                stats["used"] = stats["input"] + stats["output"]
     elif name == "claude":
         if kind == "system" and e.get("subtype") == "init" and e.get("model"):
             stats["model"] = str(e["model"])[:96]
         elif kind == "stream_event":
             inner = e.get("event") or {}
             if inner.get("type") == "message_start":
-                u = (inner.get("message") or {}).get("usage") or {}
-                parts = ("input", "cache_creation_input", "cache_read_input")
-                stats["prompt"] = sum(number(u.get(k + "_tokens")) or 0 for k in parts)
-                stats["used"] = stats["prompt"]
-            elif inner.get("type") == "message_delta" and "prompt" in stats:
+                stats["used"] = stats["prompt"] = prompt_size(
+                    (inner.get("message") or {}).get("usage") or {},
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                )
+            elif inner.get("type") == "message_delta" and stats.get("prompt"):
                 wrote = number((inner.get("usage") or {}).get("output_tokens"))
-                stats["used"] = stats["prompt"] + (wrote or 0)
+                if wrote is not None:
+                    stats["used"] = stats["prompt"] + wrote
         elif kind == "result":
             models = e.get("modelUsage") or {}
             for u in models.values():
-                read = number(u.get("cacheReadInputTokens")) or 0
-                made = number(u.get("cacheCreationInputTokens")) or 0
                 add(
                     stats,
-                    input=(number(u.get("inputTokens")) or 0) + read + made,
-                    cached=read,
+                    input=prompt_size(
+                        u,
+                        "inputTokens",
+                        "cacheCreationInputTokens",
+                        "cacheReadInputTokens",
+                    ),
+                    cached=u.get("cacheReadInputTokens"),
                     output=u.get("outputTokens"),
                     reasoning=u.get("thinkingTokens"),
                 )
@@ -254,15 +300,22 @@ def read_usage(name, e, stats):
             if cost.get("currency") == "USD" and number(cost.get("amount")) is not None:
                 stats["cost"] = cost["amount"]
         # Token counts are still a protocol draft. Accept both published shapes.
-        counts = (e.get("result") or {}).get("usage") if "input" not in stats else None
+        end = e.get("result") or {}
+        if end.get("stopReason") == "max_tokens":
+            stats["truncated"] = True
+        counts = None if {"input", "output"} & stats.keys() else end.get("usage")
         if u.get("sessionUpdate") == "token_usage":
             counts = u.get("usage")
         if counts:
-            wrote = number(counts.get("outputTokens")) or 0
-            total = number(counts.get("totalTokens"))
+            wrote, total = (
+                number(counts.get(key)) for key in ("outputTokens", "totalTokens")
+            )
+            parts = ("inputTokens", "cachedReadTokens", "cachedWriteTokens")
             add(
                 stats,
-                input=counts.get("inputTokens") if total is None else total - wrote,
+                input=prompt_size(counts, *parts)
+                if None in (wrote, total)
+                else total - wrote,
                 cached=counts.get("cachedReadTokens"),
                 output=wrote,
                 reasoning=counts.get("thoughtTokens"),
@@ -274,13 +327,7 @@ def warm_key(name, profile, scope):
 
 
 def launch(slot, name, profile, cfg, cancel):
-    root = slot.enter_context(tempfile.TemporaryDirectory(dir=DATA))
-    if name == "codex" and not slot.key:
-        subprocess.run(
-            ["git", "init", "--quiet", root],
-            check=True,
-            creationflags=NO_WINDOW,
-        )
+    root = slot.enter_context(empty_folder())
     if name == "codex" and slot.key:
         command = codex_stream.command(binary(name))
     else:
@@ -370,7 +417,7 @@ def run_cli(
         folder, session = slot.next or (None, None)
         slot.next = slot.ready_at = None
         if name == "antigravity":
-            events = process.acp_turn(session, prompt, cancel)
+            events = without_notice(process.acp_turn(session, prompt, cancel))
         elif key and name == "codex":
             events = codex_stream.turn(process, session, prompt, cancel)
         elif key and name == "claude":

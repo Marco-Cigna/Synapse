@@ -11,14 +11,14 @@ Synapse [installs from source](../README.md#from-source) on Windows 10 and 11. T
 - Chat with a local GGUF model, see how much of its context window is in use and review the notes it keeps when a conversation gets long.
 - Track token use by reply, conversation, day and model, and see the plan limits that Codex, Claude Code and Antigravity report.
 - Optionally send messages through the local Codex, Claude Code or Antigravity CLI. [Keep a CLI ready](INTEGRATION.md#keeping-a-cli-ready) so that it starts while you type, and stream replies as they arrive.
-- Expand a CLI reply’s duration to see [when the process started and when the answer arrived](PERFORMANCE.md#local-cli-response-times).
+- Retry a reply with its original provider without losing your draft. Expand a CLI reply’s duration to see [when the process started and when the answer arrived](PERFORMANCE.md#local-cli-response-times).
 - Review a patch in a separate Git worktree, run tests and approve changes for a new local branch.
 - [Export or delete](DATA.md) conversations, projects and usage records. Data survives an update and going back to an earlier version.
 - Use everything with the keyboard, in a Windows contrast theme and at 200% scaling.
 
 ## Next
 
-- **First installer.** It includes Python, llama.cpp and the licences of third parties, and updates from inside the app. A [rehearsal](RELEASING.md#each-release) installs, updates and removes it automatically. Before it is published, it needs a signing certificate and a test on a clean PC.
+- **First installer.** It includes Python, llama.cpp and the licences of third parties, and updates from inside the app. A [rehearsal](RELEASING.md#each-release) installs, updates and removes it automatically. Before it is published, it needs an update key, a signing certificate, protected release tags and environment, and a test on a clean PC.
 - **CLI verification.** With permission from the account holder, compare the token counts of live Codex replies with [the daily total that OpenAI reports](CONTEXT.md#what-each-provider-reports). Look for a similar figure from Anthropic and Google, whose CLIs report only the share of a plan that is used.
 - **Screen readers.** Names, roles and announcements are checked automatically. Try the key workflows with Narrator and NVDA, ideally with people who use them every day.
 

@@ -46,7 +46,7 @@ fn launch(app: AppHandle) -> Result<Worker, String> {
     };
     let worker = home.join("engine").join("worker.py");
     if !worker.is_file() {
-        return Err("The engine folder is missing. Install Synapse again.".into());
+        return Err("Part of the engine is missing. Install Synapse again.".into());
     }
     // The Windows installer brings its own Python. A build from source makes a .venv.
     let bundled = home.join(r"engine\python\python.exe");
@@ -181,10 +181,8 @@ async fn find_update(app: AppHandle) -> Result<Option<Value>, String> {
         .timeout(Duration::from_secs(20))
         // The download may take long, but it may not stand still.
         .configure_client(|client| client.read_timeout(Duration::from_secs(20)))
-        .on_before_exit(move || {
-            finish(&closing);
-            closing.cleanup_before_exit();
-        })
+        // The window stays, because Windows may still refuse to start the installer.
+        .on_before_exit(move || finish(&closing))
         .build()
         .map_err(|e| e.to_string())?;
     let update = updater
@@ -238,6 +236,22 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         _ => Err("Download the update first.".into()),
     }
 }
+/// Deletes installers of earlier updates, which the updater leaves in the temporary folder.
+fn tidy(app: &str) {
+    let list = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten();
+    let ours = format!("{app}-");
+    for folder in list(&std::env::temp_dir()) {
+        let name = folder.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&ours) && name.contains("-updater-") {
+            for file in list(&folder.path()) {
+                if file.file_name().to_string_lossy().starts_with(&ours) {
+                    let _ = fs::remove_file(file.path());
+                }
+            }
+            let _ = fs::remove_dir(folder.path());
+        }
+    }
+}
 /// The engine stops when its input closes, and stops everything it started.
 fn finish(app: &AppHandle) {
     if let Ok(mut slot) = app.state::<Bridge>().0.lock() {
@@ -276,6 +290,14 @@ fn main() {
         ]);
     if updates(context.config()) {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        let name = context.package_info().name.clone();
+        thread::spawn(move || {
+            // The installer that opened this version may still be running.
+            for wait in [0, 60] {
+                thread::sleep(Duration::from_secs(wait));
+                tidy(&name);
+            }
+        });
     }
     builder
         .build(context)

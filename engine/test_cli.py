@@ -61,19 +61,41 @@ NOTICE = "\n\u26a0 Individual quota reached. Please upgrade your subscription to
 
 class TransportTests(unittest.TestCase):
     def test_only_the_notice_itself_counts_as_used_up(self):
-        def read(text, started=False):
-            update = {"sessionUpdate": "agent_message_chunk", "content": {"text": text}}
-            event = {"params": {"update": update}}
-            return agents.read_event("antigravity", event, started)
+        def read(*parts, seen=None):
+            chunk = lambda text: {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"text": text},
+            }
+            events = [{"params": {"update": chunk(x)}} for x in parts]
+            events.insert(1, {"params": {"update": {"sessionUpdate": "plan"}}})
+            events.append({"result": {"stopReason": "end_turn"}})
+            stream = agents.without_notice(iter(events))
+            text = [agents.read_event("antigravity", x, False) for x in stream]
+            return [x for x in text if x]
 
-        with self.assertRaisesRegex(ValueError, "^Antigravity: Individual quota"):
-            read(NOTICE)
-        self.assertEqual(read(NOTICE, started=True), NOTICE)
-        for text in (
-            "\u26a0 Check the quota reached by each user.",
-            "The log says: Individual quota reached.",
+        for parts in ([NOTICE], ["\n", NOTICE[1:20], NOTICE[20:]], list(NOTICE)):
+            with self.assertRaisesRegex(ValueError, "^Antigravity: .* 12h3m4s. Open"):
+                read(*parts)
+        for parts in (
+            ["Done.", NOTICE],
+            ["\u26a0 Check the ", "quota reached by each user."],
+            ["\u26a0 " + "Careful. " * 20, "Individual quota reached."],
+            ["The log says: ", "Individual quota reached."],
+            ["\n"],
         ):
-            self.assertEqual(read(text), text)
+            self.assertEqual(read(*parts), parts)
+
+    def test_a_reply_that_antigravity_cut_off_is_not_complete(self):
+        def read(reason):
+            stats, end = {}, {"result": {"stopReason": reason}}
+            agents.read_usage("antigravity", end, stats)
+            return agents.read_event("antigravity", end, True), stats
+
+        self.assertEqual(read("end_turn"), ("", {}))
+        self.assertEqual(read("max_tokens"), ("", {"truncated": True}))
+        for reason in ("refusal", "max_turn_requests", "cancelled"):
+            with self.assertRaisesRegex(ValueError, "^Antigravity "):
+                read(reason)
 
     def test_warm_acp_isolates_turns_and_discards_interrupted_process(self):
         command = [sys.executable, "-I", "-u", "-c", FAKE, "antigravity"]
@@ -130,6 +152,8 @@ class TransportTests(unittest.TestCase):
 
     def test_version_only_probed_in_settings(self):
         with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.object(agents, "DATA", Path(raw)),
             patch.object(agents, "binary", return_value="codex.exe"),
             patch.object(agents.subprocess, "run") as probe,
         ):

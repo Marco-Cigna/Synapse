@@ -57,7 +57,13 @@ function Confirm({ name, busy, close, erase, children }: Removal) {
 type Props = {
   kind: "threads" | "projects";
   title: string;
-  counts: { conversations: number; messages: number; tasks: number };
+  counts: {
+    conversations: number;
+    messages: number;
+    tasks: number;
+    /** Tasks made from this conversation that have one of their own. */
+    copies: number;
+  };
   busy: boolean;
   close: () => void;
   save: (format: "md" | "json") => Promise<void>;
@@ -89,6 +95,12 @@ export function DataDialog(p: Props) {
           removed from this PC, also from the copy that Synapse keeps from
           before an update.
         </p>
+        {p.counts.copies > 0 && (
+          <p>
+            {plural(p.counts.copies, "task")} made from this conversation will
+            stay, with the text copied from it.
+          </p>
+        )}
         <p className="muted">
           Token totals stay in Usage. {project && "Your project folder and "}
           {project ? "branches" : "Branches"} created from a review are not
@@ -174,8 +186,8 @@ export function UsageDialog({
       </label>
       <p>
         This cannot be undone. Token counts, times and models are removed from
-        this PC{!days && ", with the last known plan limits"}. Conversations
-        stay.
+        Usage and its exports{!days && ", with the last known plan limits"}. The
+        figures beside a reply stay until you delete its conversation.
       </p>
     </Confirm>
   );

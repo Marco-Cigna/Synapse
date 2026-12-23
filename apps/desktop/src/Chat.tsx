@@ -93,6 +93,8 @@ type ChatProps = {
   draft: string;
   edit: (s: string) => void;
   send: (s: string, share?: boolean) => void;
+  /** Repeats a request with the provider that answered it, whichever is selected now. */
+  again: (s: string, provider: string) => void;
   prepare: (share: boolean) => void;
   loading: boolean;
   drawn: Drawn;
@@ -128,21 +130,24 @@ function details(m: Message) {
 }
 function ReplyStats({ message: m }: { message: Message }) {
   const label = [m.seconds + "s", m.usage && tally(m.usage)]
-    .filter(Boolean)
-    .join(" · ");
-  if (!m.cliTiming) return <small title={details(m)}>{label}</small>;
+      .filter(Boolean)
+      .join(" · "),
+    more = details(m);
+  if (!m.cliTiming && !more) return <small>{label}</small>;
   return (
     <details className="replyStats">
       <summary>{label}</summary>
-      <dl>
-        {cliTimings(m.cliTiming).map(({ name, elapsed }) => (
-          <Fragment key={name}>
-            <dt>{name}</dt>
-            <dd>{elapsed}</dd>
-          </Fragment>
-        ))}
-      </dl>
-      <div>{details(m)}</div>
+      {m.cliTiming && (
+        <dl>
+          {cliTimings(m.cliTiming).map(({ name, elapsed }) => (
+            <Fragment key={name}>
+              <dt>{name}</dt>
+              <dd>{elapsed}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+      <div>{more}</div>
     </details>
   );
 }
@@ -267,6 +272,8 @@ export function Chat(p: ChatProps) {
                   /```(?:diff|patch)\s*\n([\s\S]+?)```/i,
                 )?.[1];
                 const place = msgs.length - array.length + i;
+                const from = m.provider || "",
+                  known = !!(cfg.models[from] || cfg.cli[from]);
                 return (
                   <Fragment key={place}>
                     {thread.summary?.upto === place && (
@@ -317,12 +324,15 @@ export function Chat(p: ChatProps) {
                         {m.truncated && (
                           <p className="line amber">
                             Reply reached the output limit.
-                            {last && (
+                            {last && cfg.models[from] && (
                               <button
                                 className="soft"
                                 disabled={p.busy}
                                 onClick={() =>
-                                  p.send("Continue exactly where you stopped.")
+                                  p.again(
+                                    "Continue exactly where you stopped.",
+                                    from,
+                                  )
                                 }
                               >
                                 Continue
@@ -401,12 +411,16 @@ export function Chat(p: ChatProps) {
                               </button>
                             ) : (
                               <button
-                                title="Retry request"
-                                disabled={p.busy}
+                                title={
+                                  known
+                                    ? "Retry with " + titleOf(cfg, from)
+                                    : "Retry is not possible. This model was removed."
+                                }
+                                disabled={p.busy || !known}
                                 onClick={() => {
                                   const prev = array[i - 1];
                                   if (prev?.role === "user")
-                                    p.send(prev.content);
+                                    p.again(prev.content, from);
                                 }}
                               >
                                 <RefreshCw />

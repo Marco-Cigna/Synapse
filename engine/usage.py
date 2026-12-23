@@ -51,7 +51,8 @@ def renew(folder, provider, limits):
     with closing(sqlite3.connect(folder / "synapse.sqlite", timeout=5)) as db, db:
         db.execute("DELETE FROM limits WHERE provider=?", (provider,))
         db.executemany(
-            "INSERT OR REPLACE INTO limits VALUES(?,?,?,?,?)",
+            """INSERT OR REPLACE INTO limits(provider,kind,status,used,resets)
+            VALUES(?,?,?,?,?)""",
             [(provider, *x) for x in limits],
         )
 

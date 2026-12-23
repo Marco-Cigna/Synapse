@@ -26,13 +26,14 @@ import {
   type Task,
 } from "./state";
 
+/** Without `close`, only the program can close it. */
 export function Dialog({
   title,
   close,
   children,
 }: {
   title: string;
-  close: () => void;
+  close?: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -44,12 +45,19 @@ export function Dialog({
     return () => el.close();
   }, []);
   return (
-    <dialog aria-label={title} ref={ref} onCancel={close}>
+    <dialog
+      aria-label={title}
+      ref={ref}
+      onCancel={close}
+      {...(!close && { closedby: "none" })}
+    >
       <header className="between">
         <h2>{title}</h2>
-        <button className="icon" title="Close" onClick={close}>
-          <X />
-        </button>
+        {close && (
+          <button className="icon" title="Close" onClick={close}>
+            <X />
+          </button>
+        )}
       </header>
       {children}
     </dialog>

@@ -1,9 +1,11 @@
 """Read each CLI's own report of its plan limits, with offline doubles."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import agents
@@ -53,16 +55,17 @@ def antigravity(*groups):
 
 class QuotaTests(unittest.TestCase):
     def setUp(self):
-        root = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.object(quota, "DATA", root))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(agents, "DATA", self.root))
         self.enterContext(patch.object(agents, "binary", side_effect=str))
         self.launch = self.enterContext(patch.object(codex_stream, "command"))
         self.enterContext(patch.object(agents.subprocess, "run", self.run_command))
         self.commands, self.account = [], None
 
-    def run_command(self, command, **_):
+    def run_command(self, command, cwd=None, **_):
         if command[0] == "taskkill":
             return None
+        self.assertEqual((Path(cwd).parent, os.listdir(cwd)), (self.root, []))
         self.commands.append(command)
         name = command[0]
         checking = len(self.commands) == 1

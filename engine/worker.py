@@ -25,7 +25,7 @@ stop = threading.Event()
 runtime = Runtime()
 running = None
 checking = {name: threading.Lock() for name in quota.READERS}
-checked = {}
+checked = {}  # When each CLI was last asked for its limits, and the fault if it failed.
 
 
 def emit(i):
@@ -132,12 +132,27 @@ def limits(name, send):
     """Ask a CLI for its plan limits, at most once a minute."""
     try:
         with checking[name]:
-            if time.monotonic() - checked.get(name, float("-inf")) > 60:
-                usage.renew(DATA, name, quota.read(name))
-                checked[name] = time.monotonic()
+            last, fault = checked.get(name, (float("-inf"), None))
+            if time.monotonic() - last > 60:
+                try:
+                    usage.renew(DATA, name, quota.read(name))
+                    fault = None
+                except quota.SignedOut:
+                    raise
+                except Exception as e:
+                    fault = e
+                checked[name] = time.monotonic(), fault
+        if fault:
+            raise fault
         send("done")
     except Exception as e:
         send("error", message=str(e)[:500])
+
+
+def deleted(*notes):
+    """Tell the window about everything that could not be removed as well."""
+    left = [note for note in notes if note]
+    return {"warning": " ".join(["Deleted.", *left]) if left else None}
 
 
 def request(req, db, send):
@@ -207,10 +222,10 @@ def request(req, db, send):
         return {}
     if op == "delete":
         agents.sessions.clear()
-        left = store.delete(db, req["order"], req["changed"], req["gone"])
-        return {"warning": left or review.discard(store.reviews(db))}
+        notes = store.delete(db, req["order"], req["changed"], req["gone"])
+        return deleted(*notes, review.discard(store.reviews(db)))
     if op == "forget":
-        return {"warning": store.forget(db, req.get("days"))}
+        return deleted(*store.forget(db, req.get("days")))
     if op in ("generate", "compact"):
         if req.get("rev") != rev:
             raise ValueError("Settings revision changed. Reload Synapse.")

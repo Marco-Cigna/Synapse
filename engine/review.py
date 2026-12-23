@@ -214,4 +214,7 @@ def discard(kept):
         except OSError:
             left = True
     if left:
-        return "Deleted, except for a review folder that another program is using."
+        return (
+            "A review folder is still in use by another program. It goes with the next"
+            " thing you delete."
+        )

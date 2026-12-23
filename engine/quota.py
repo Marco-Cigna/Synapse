@@ -9,10 +9,13 @@ import agents
 import codex_stream
 from cli_transport import CliProcess
 from inference import cleanenv
-from profiles import DATA
 from usage import number
 
 NAMES = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
+
+
+class SignedOut(ValueError):
+    """The provider was not asked."""
 
 
 def length(minutes):
@@ -27,7 +30,10 @@ def length(minutes):
 
 def codex():
     command = codex_stream.command(agents.binary("codex"))
-    with CliProcess(command, DATA, cleanenv(agents.NETWORK), 30) as process:
+    with (
+        agents.empty_folder() as folder,
+        CliProcess(command, folder, cleanenv(agents.NETWORK), 30) as process,
+    ):
         answer = codex_stream.limits(process, Event())
     buckets = answer.get("rateLimitsByLimitId") or {"codex": answer["rateLimits"]}
     for key, bucket in buckets.items():
@@ -89,7 +95,7 @@ def read(name):
     """Rows for the limits table. Empty when the account has no plan limits."""
     account = agents.check(name, include_version=False)
     if not account["ready"]:
-        raise ValueError(f"{NAMES[name]} needs a sign-in. Check it in Settings.")
+        raise SignedOut(f"{NAMES[name]} needs a sign-in. Check it in Settings.")
     if not account["plan"]:
         return []
     try:

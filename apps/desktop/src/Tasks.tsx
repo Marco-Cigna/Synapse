@@ -62,7 +62,8 @@ export function Tasks({
   choose: (t: Task) => void;
   make: () => void;
   pause: () => void;
-  origin: () => void;
+  /** Left out once the conversation it came from is deleted. */
+  origin?: () => void;
   chat: () => void;
   review: () => void;
   run: () => void;
@@ -193,7 +194,7 @@ export function Tasks({
               <MessageSquare />
               Conversation
             </button>
-            {task.origin && task.origin !== task.thread && (
+            {origin && task.origin !== task.thread && (
               <button className="full" onClick={origin}>
                 Original conversation
               </button>

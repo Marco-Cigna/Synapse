@@ -15,8 +15,7 @@ export async function clock(folder) {
   return program;
 }
 
-/** Sends a message and reports how old each word was once it was drawn. */
-export async function delays(t, app) {
+export async function enable(app) {
   await app.click("Settings");
   await app.run(() =>
     [...document.querySelectorAll(".tabs button")]
@@ -27,12 +26,19 @@ export async function delays(t, app) {
   await app.click("Enable Claude Code");
   await app.click("Save profile");
   await app.until(() => document.querySelector(".toast"));
-  await app.click("New chat");
-  await app.run(() => {
+}
+export const choose = (app, provider) =>
+  app.run((provider) => {
     const picker = document.getElementById("picker");
-    picker.value = "claude";
+    picker.value = provider;
     picker.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  }, provider);
+
+/** Sends a message and reports how old each word was once it was drawn. */
+export async function delays(t, app) {
+  await enable(app);
+  await app.click("New chat");
+  await choose(app, "claude");
   const measured = app.run(
     () =>
       new Promise((resolve) => {

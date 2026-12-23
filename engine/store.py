@@ -27,7 +27,7 @@ STEPS = {
         "CREATE TABLE IF NOT EXISTS profiles(rev INTEGER PRIMARY KEY, payload TEXT)",
         "CREATE TABLE IF NOT EXISTS items(kind TEXT, id TEXT, payload TEXT NOT NULL, PRIMARY KEY(kind,id))",
         "CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY, payload TEXT)",
-        "INSERT OR IGNORE INTO workspace VALUES(1,'{}')",
+        "INSERT OR IGNORE INTO workspace(id,payload) VALUES(1,'{}')",
         *usage.TABLES,
     ),
 }
@@ -93,13 +93,16 @@ def backup(db):
     target = previous(db)
     part = target.with_suffix(".part")
     part.unlink(missing_ok=True)
-    # SQLite cannot copy through a connection that is about to write.
-    with (
-        closing(sqlite3.connect(target.with_name(NAME))) as source,
-        closing(sqlite3.connect(part)) as copy,
-    ):
-        source.backup(copy)
-    os.replace(part, target)
+    try:
+        # SQLite cannot copy through a connection that is about to write.
+        with (
+            closing(sqlite3.connect(target.with_name(NAME))) as source,
+            closing(sqlite3.connect(part)) as copy,
+        ):
+            source.backup(copy)
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def workspace(db):
@@ -129,7 +132,7 @@ def sync(db, order, changed, gone=None):
             rows = changed[kind]
             if rows:
                 db.executemany(
-                    """INSERT INTO items VALUES(?,?,?)
+                    """INSERT INTO items(kind,id,payload) VALUES(?,?,?)
                    ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload
                    WHERE items.payload<>excluded.payload""",
                     (
@@ -149,10 +152,12 @@ def sync(db, order, changed, gone=None):
             if set(order[kind]) - ids:
                 raise ValueError("Missing workspace record")
         if gone:
-            db.executemany(
+            for change in (
                 "UPDATE usage SET thread='' WHERE thread=?",
-                ((key,) for key in gone["threads"]),
-            )
+                """UPDATE items SET payload=json_remove(payload,'$.origin')
+                WHERE kind='tasks' AND json_extract(payload,'$.origin')=?""",
+            ):
+                db.executemany(change, ((key,) for key in gone["threads"]))
         manifest = json.dumps(dict(order, _layout=2), ensure_ascii=False)
         db.execute(
             "UPDATE workspace SET payload=? WHERE id=1 AND payload<>?",
@@ -161,7 +166,9 @@ def sync(db, order, changed, gone=None):
 
 
 def delete(db, order, changed, gone):
-    """Remove records and every earlier version of them. Usage totals stay."""
+    """Remove records and every earlier version of them. Usage totals stay.
+
+    Like forget(), it returns what could not be done, in words."""
 
     def prune(copy):
         kept = json.loads(copy.execute("SELECT payload FROM workspace").fetchone()[0])
@@ -170,12 +177,13 @@ def delete(db, order, changed, gone):
         for kind in COLLECTIONS:
             kept[kind] = [key for key in kept[kind] if key not in gone[kind]]
         if kept["current"] not in kept["threads"]:
-            kept["current"] = kept["threads"][0]
-        sync(copy, kept, dict.fromkeys(COLLECTIONS, ()), gone)
+            kept["current"] = next(iter(kept["threads"]), None)
+        if kept["current"]:
+            sync(copy, kept, dict.fromkeys(COLLECTIONS, ()), gone)
+        return kept["current"]
 
-    clean(db, prune)
     sync(db, order, changed, gone)
-    return compact(db)
+    return [clean(db, prune), compact(db)]
 
 
 def forget(db, days):
@@ -189,26 +197,36 @@ def forget(db, days):
             )
             if not days:
                 target.execute("DELETE FROM limits")
+        return True
 
     if type(days) is not int or not 0 <= days <= 3660:
         raise ValueError("Choose which usage to delete")
-    clean(db, prune)
     prune(db)
-    return compact(db)
+    return [clean(db, prune), compact(db)]
 
 
 def clean(db, prune):
-    """Delete from the previous copy too. A copy that cannot be edited is removed."""
-    path = previous(db)
+    """Delete from the previous copy too. It goes as a whole if nothing would be left in it
+    or it cannot be edited."""
+    path, note = previous(db), None
     if not path.exists():
         return
     try:
         with closing(sqlite3.connect(path, timeout=5)) as copy:
             copy.execute("PRAGMA secure_delete=ON")
-            prune(copy)
-            copy.execute("VACUUM")
+            if prune(copy):
+                copy.execute("VACUUM")
+                return
     except (sqlite3.Error, LookupError, ValueError):
+        note = "The copy from before the last update could not be edited, so it was removed."
+    try:
         path.unlink()
+    except OSError:
+        note = (
+            "The copy from before the last update still has the deleted text, because"
+            f" another program is using it. Delete {path} yourself."
+        )
+    return note
 
 
 def compact(db):
@@ -217,8 +235,8 @@ def compact(db):
         db.execute("VACUUM")
     except sqlite3.Error:
         return (
-            "Deleted. Older text can remain in the database file until something is"
-            " deleted with more free disk space."
+            "Older text can remain in the database file until something is deleted with"
+            " more free disk space."
         )
 
 
@@ -260,8 +278,9 @@ def export(db, kind, key, path):
         found = {"usage": usage.export(db)}
     else:
         threads = rows(db, "threads", "id" if kind == "threads" else "project", key)
+        owner = threads[0]["project"] if threads and kind == "threads" else key
         found = {
-            "projects": rows(db, "projects", "id", key),
+            "projects": rows(db, "projects", "id", owner),
             "threads": threads,
             "tasks": [x for t in threads for x in rows(db, "tasks", "thread", t["id"])],
         }
@@ -278,7 +297,9 @@ def export(db, kind, key, path):
         head = {"format": "synapse.export", "version": 1}
         write(file, json.dumps({**head, **found}, indent=2, ensure_ascii=False) + "\n")
     else:
-        blocks = [f"# {project['name']}" for project in found["projects"]]
+        blocks = []
+        if kind == "projects":
+            blocks = [f"# {project['name']}" for project in found["projects"]]
         for thread in threads:
             blocks += transcript(thread, 2 if kind == "projects" else 1)
         write(file, "\n\n".join(blocks) + "\n")

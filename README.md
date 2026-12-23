@@ -19,6 +19,8 @@ Synapse runs on Windows. The [changelog](CHANGELOG.md) lists what is new, and th
 
 ## Install
 
+The installer may need internet access to download WebView2 if it is missing. Install Git for patch reviews and for Codex when starting a fresh process. Install the tools your project needs to run its tests.
+
 You need 64-bit Windows 11 or 10.
 
 ### With the installer
@@ -78,7 +80,7 @@ Running a project's tests runs its code with your Windows permissions. Only do t
 | | With the installer | From source |
 |---|---|---|
 | Update | **Settings → About & updates → Check for updates** | Update your clone, close Synapse and run the install command again |
-| Go back | Run the installer of an earlier version | Use the copy in the `previous` folder |
+| Go back | Run the installer of an earlier version | Close Synapse and run `previous\Synapse.exe` in the installation folder. Keep the parent folder in place for shared dependencies |
 | Uninstall | **Installed apps** in the Windows settings. **Delete the application data** also removes your conversations. | Delete the program folder and the shortcut |
 
 An update downloads and installs only when you say so, and only if its signature is right.

@@ -121,19 +121,17 @@ class Turn:
                             self.send("text", text=chunk.content)
                         parts.append(chunk.content)
         finally:
-            # A stopped stream never reports usage. The server sends about one piece
-            # per token, so the measured prompt and the pieces stand in for it.
-            used = reported or {"input_tokens": size, "output_tokens": len(parts)}
-            self.wrote = used["output_tokens"]
+            # A stopped stream never reports usage. The prompt was measured before it was
+            # sent. How much the model wrote stays unknown.
+            used = reported or {"input_tokens": size}
+            self.wrote = used.get("output_tokens")
             details = used.get("input_token_details") or {}
             add(
                 self.stats,
                 input=used["input_tokens"],
                 cached=details.get("cache_read"),
-                output=used["output_tokens"],
+                output=self.wrote,
             )
-            if show and not reported:
-                self.stats["context"]["used"] += len(parts)
         return "".join(parts)
 
     def note(self, text, cap):
@@ -219,9 +217,10 @@ class Turn:
             )
         # Hidden reasoning is whatever was generated but not shown. Some models always
         # reason, so look for it even when it was not asked for.
-        hidden = self.wrote - self.count(text)
-        if self.job["think"] or hidden > 16:
-            add(self.stats, reasoning=max(0, hidden))
+        if self.wrote is not None:
+            hidden = self.wrote - self.count(text)
+            if self.job["think"] or hidden > 16:
+                add(self.stats, reasoning=max(0, hidden))
         msgs = [*msgs, {"role": "assistant", "content": text}]
         self.stats["context"] = self.context(self.measure(msgs, notes), notes)
         return {"messages": msgs}

@@ -7,9 +7,9 @@ import { call, native } from "./state";
 type Stage =
   "idle" | "checking" | "newest" | "found" | "fetching" | "ready" | "closing";
 
-/** Each step of an update happens only when the user asks for it. `saved` settles once
- * everything on screen is stored. */
-export function useUpdate(saved: () => Promise<void>) {
+/** Each step of an update happens only when the user asks for it. `prepare` settles once
+ * nothing runs and everything on screen is stored. */
+export function useUpdate(prepare: () => Promise<void>) {
   const [about, learn] = useState({
       version: "",
       updates: false,
@@ -46,7 +46,8 @@ export function useUpdate(saved: () => Promise<void>) {
         return next ? "found" : "newest";
       }),
     fetch: () =>
-      step("fetching", "found", async () => {
+      // The offer may be out of date, so a new check follows a failed download.
+      step("fetching", "idle", async () => {
         count(0);
         const stop = await listen<number>("update", (e) => count(e.payload));
         try {
@@ -58,7 +59,7 @@ export function useUpdate(saved: () => Promise<void>) {
       }),
     install: () =>
       step("closing", "ready", async () => {
-        await saved();
+        await prepare();
         await call("install_update");
         return "closing";
       }),
@@ -97,7 +98,7 @@ export function About({ update: u, busy }: Props) {
               <Download />
               Download
             </button>
-          ) : u.stage === "ready" ? (
+          ) : ["ready", "closing"].includes(u.stage) ? (
             <button className="primary" disabled={busy} onClick={u.install}>
               Close and update
             </button>

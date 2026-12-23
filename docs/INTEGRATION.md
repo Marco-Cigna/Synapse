@@ -84,7 +84,7 @@ You can sign in to a CLI with your own plan or with an API key. You do that in t
 
 | Provider | Position |
 |---|---|
-| Anthropic | Approved this use, as confirmed by the maintainer. General terms: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). |
+| Anthropic | Sign in through Claude Code. See the authentication requirements and terms in [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). |
 | Google | Section 6 of the [Antigravity terms](https://antigravity.google/terms) permits running unmodified Antigravity in a third-party interface over the Agent Client Protocol, which is what Synapse does. |
 | OpenAI | We found no rule about apps that start an installed Codex. OpenAI [recommends API keys](https://learn.chatgpt.com/docs/auth) for automated jobs. |
 

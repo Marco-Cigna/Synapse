@@ -179,8 +179,10 @@ class ContextTests(unittest.TestCase):
         with patch("langchain.chat_models.init_chat_model", Model(["a b c d"])):
             with self.assertRaises(InterruptedError):
                 turn.answer(turn.fit({"messages": msgs, "notes": ""}))
-        self.assertEqual((stats["input"], stats["output"]), (14, 1))
-        self.assertEqual(stats["context"]["used"], 15)
+        # The server never said how much the model had written.
+        self.assertEqual(stats["input"], 14)
+        self.assertNotIn("output", stats)
+        self.assertEqual(stats["context"]["used"], 14)
 
     def generate(self, model, cfg, stop, send=lambda *_, **__: None, cancel=None):
         """Run the supervised path, with a loaded model that `stop` would unload."""
@@ -349,7 +351,11 @@ class LedgerTests(unittest.TestCase):
     def test_each_enabled_cli_is_asked_for_its_own_limits(self):
         replies, cfg = queue.Queue(), profiles.Settings()
         answers = {
-            "codex": [ValueError("no"), [("Weekly limit", "allowed", 0.5, None)]],
+            "codex": [
+                quota.SignedOut("sign in"),
+                ValueError("no"),
+                [("Weekly limit", "allowed", 0.5, None)],
+            ],
             "claude": [
                 [
                     ("Weekly limit", "allowed", 0, None),
@@ -393,8 +399,11 @@ class LedgerTests(unittest.TestCase):
             reads.assert_not_called()
             cfg.localOnly = False
             self.assertEqual(ask("antigravity"), {})
-            self.assertEqual(ask("codex"), ("error", {"message": "no"}))
+            self.assertEqual(ask("codex"), ("error", {"message": "sign in"}))
+            for _ in range(2):
+                self.assertEqual(ask("codex"), ("error", {"message": "no"}))
             self.assertEqual(shown(), [("codex", "Old")])
+            worker.checked.clear()
             for _ in range(2):
                 self.assertEqual(ask("codex"), ("done", {}))
                 self.assertEqual(ask("claude"), ("done", {}))
@@ -407,7 +416,7 @@ class LedgerTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(
-                [x.args[0] for x in reads.call_args_list], ["codex", "codex", "claude"]
+                [x.args[0] for x in reads.call_args_list], ["codex"] * 3 + ["claude"]
             )
             cfg.cli["claude"].enabled = False
             self.assertEqual(shown(), [("codex", "Weekly limit")])
@@ -508,6 +517,34 @@ class ReportTests(unittest.TestCase):
             stats = self.read(name, {"type": "result", "result": {}}, model="")
             self.assertNotIn("input", stats)
             self.assertFalse(stats.get("used"))
+        claude = lambda **u: {"type": "result", "modelUsage": {"": u}}
+        acp = lambda **u: {"result": {"usage": u}}
+        for name, event, known in (
+            (
+                "codex",
+                {"type": "turn.completed", "usage": {"input_tokens": 9}},
+                {"input": 9},
+            ),
+            ("claude", claude(inputTokens=9), {"input": 9}),
+            ("claude", claude(cacheReadInputTokens=5), {"cached": 5}),
+            ("antigravity", acp(totalTokens=9), {}),
+            ("antigravity", acp(outputTokens=2), {"output": 2}),
+            (
+                "antigravity",
+                acp(inputTokens=4, cachedReadTokens=5),
+                {"input": 9, "cached": 5},
+            ),
+        ):
+            with self.subTest(name=name, event=event):
+                stats = self.read(name, event, model="")
+                self.assertEqual(
+                    {k: stats[k] for k in usage.COUNTS if k in stats}, known
+                )
+                self.assertFalse(stats.get("used"))
+        start = {"type": "message_start", "message": {"usage": {"output_tokens": 1}}}
+        more = {"type": "message_delta", "usage": {"output_tokens": 40}}
+        events = [{"type": "stream_event", "event": e} for e in (start, more)]
+        self.assertFalse(self.read("claude", *events)["used"])
         self.assertIsNone(usage.number(True))
         self.assertIsNone(usage.number("12"))
         self.assertIsNone(usage.number(-1))

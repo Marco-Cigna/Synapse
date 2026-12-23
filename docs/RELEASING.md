@@ -26,7 +26,8 @@ A copy that was built without the public key can never update itself, so do this
 
 2. Copy the text of `synapse-update.key.pub` into `pubkey` in [tauri.installer.conf.json](../apps/desktop/src-tauri/tauri.installer.conf.json) and commit that file. This key is meant to be public.
 3. On GitHub, open **Settings → Environments** and create `release`. Require your own approval, leave **Prevent self-review** off and allow only tags that match `v*`. Then add two secrets to it: `TAURI_SIGNING_PRIVATE_KEY` with the text of `synapse-update.key`, and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. If the environment is missing, GitHub creates one without any protection.
-4. Store the key file and its password in two safe places that are not this repository.
+4. Protect `v*` tags with a ruleset restricting creation, updates and deletion to release maintainers. Keep signing secrets only in the protected environment. Before approving, check that the tag still names the reviewed commit on main and inspect its workflow and signing code. Manual runs build and rehearse only, even on a tag.
+5. Store the key file and its password in two safe places that are not this repository.
 
 If you lose the key, installed copies refuse every later version, and everyone has to download the next one by hand. If someone else gets the key and access to the releases page, they can put their own program on every PC that updates.
 
@@ -71,7 +72,7 @@ A build then signs about 75 files: Synapse, the installer, the uninstaller, and 
    git push origin v0.2.0
    ```
 
-   The [Release workflow](../.github/workflows/release.yml) rehearses again, builds the installer and waits for your approval. Then it signs the update and creates a draft release with the installer, its `.sig` file and `latest.json`.
+   The [Release workflow](../.github/workflows/release.yml) rehearses again, builds the installer and waits for approval if the environment is configured as above. Then it signs the update and creates a draft release with the installer, its `.sig` file and `latest.json`.
 4. Download the installer from the draft. Try it on a PC without developer tools: install, send a message to a local model, select **Check for updates** and uninstall.
 5. Publish the draft. Installed copies find it from that moment, because they ask for the latest published release. A pre-release is not offered to them.
 6. After the first release, remove "The first installer has not been published yet" from the [README](../README.md#with-the-installer) and update the [roadmap](ROADMAP.md).

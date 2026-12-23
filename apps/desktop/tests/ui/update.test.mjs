@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { clock, enable } from "./clock.mjs";
 import { open } from "./harness.mjs";
 
 const says = (text) => document.body.innerText.includes(text);
@@ -46,6 +49,11 @@ test("an update waits for a click at every step, and for the last change to be s
   await app.until(says, "Downloading version 1.1.0…");
   await app.emit("update", 40);
   await app.until(() => document.querySelector("progress").value === 40);
+  downloaded(Promise.reject("The download failed. It has changed."));
+  await app.until(says, "It has changed.");
+  await app.click("Check for updates");
+  await app.click("Download");
+  await app.until(says, "Downloading version 1.1.0…");
   downloaded();
   await app.until(says, "Version 1.1.0 is ready.");
 
@@ -64,6 +72,45 @@ test("an update waits for a click at every step, and for the last change to be s
   db.close();
   while (!asked.includes("install")) await app.until(says, "Closing Synapse…");
   assert.ok((await app.stored()).includes("Last minute plans"));
+  assert.deepEqual(app.problems, []);
+});
+
+test("nothing is interrupted, and a refused installer gives the window back", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "synapse-cli-"));
+  t.after(() => rm(folder, { recursive: true, force: true, maxRetries: 10 }));
+  let install;
+  const app = await open(t, {
+      machine: { cli: { claude: await clock(folder) } },
+      commands: {
+        about: () => ({ version: "1.0.0", updates: true, notices: true }),
+        find_update: () => ({ version: "1.1.0" }),
+        fetch_update: () => {},
+        install_update: () => new Promise((_, reject) => (install = reject)),
+      },
+    }),
+    open_ = () =>
+      [...document.querySelectorAll("dialog[open]")].map((x) => x.ariaLabel);
+  await enable(app);
+  await app.click("About & updates");
+  await app.click("Check for updates");
+  await app.click("Download");
+  // The stand-in needs two seconds to say its version.
+  await app.click("Check sign-in");
+  await app.click("Close and update");
+  await app.until(says, "Finish or stop what is running first.");
+  assert.equal(install, undefined);
+  await app.until(says, "Signed in");
+
+  await app.click("Close and update");
+  while (!install) await app.until(says, "installs version 1.1.0");
+  await app.press("Control+k");
+  await app.press("Escape", 3);
+  assert.deepEqual(await app.run(open_), ["Updating Synapse"]);
+  install("The installer did not start. Access denied.");
+  await app.until(says, "Access denied.");
+  assert.deepEqual(await app.run(open_), []);
+  await app.press("Control+k");
+  await app.until(() => document.querySelector("dialog[open]"));
   assert.deepEqual(app.problems, []);
 });
 

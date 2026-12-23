@@ -7,6 +7,7 @@ Needs Node.js 24 or later, Rust 1.92 or later with the MSVC build tools, Git and
 Python 3.12.
 Installs to %LOCALAPPDATA%\Programs\Synapse. To use other folders, copy
 docs\profiles\machine.example.json to synapse.local.json and edit it first.
+The version it replaces stays in the previous folder and can still be opened there.
 
 .PARAMETER Config
 Machine file to use instead of synapse.local.json.
@@ -30,6 +31,12 @@ function Invoke-Step([string]$Fault, [scriptblock]$Command) {
     & $Command
     if ($LASTEXITCODE) { throw $Fault }
 }
+function Test-Inside([string]$Path, [string]$Folder) {
+    ([IO.Path]::GetFullPath($Path) + '\').StartsWith([IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\', 'OrdinalIgnoreCase')
+}
+function Save-Settings($Settings, [string]$Path) {
+    $Settings | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $Path -Encoding UTF8
+}
 
 # With no other machine file, an upgrade keeps the one it installed before.
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\Synapse\synapse.json'
@@ -39,8 +46,27 @@ if (!$Config) {
 }
 $machine = [pscustomobject]@{}
 if ($Config) { $machine = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json }
-$destination = if ($machine.install) { $machine.install } else { Split-Path $installed }
-$target = Join-Path $destination 'Synapse.exe'
+$destination = [IO.Path]::GetFullPath($(if ($machine.install) { $machine.install } else { Split-Path $installed }))
+$target, $settings, $engine, $previous, $venv, $new =
+    'Synapse.exe', 'synapse.json', 'engine', 'previous', '.venv', ('synapse.new-' + [guid]::NewGuid()) | ForEach-Object { Join-Path $destination $_ }
+
+# An update replaces these folders, so they must come from this script.
+$others = @($engine, $previous, $target, $settings, $venv | Where-Object { Test-Path -LiteralPath $_ })
+$ours = (Test-Path -LiteralPath $settings) -and !(Test-Path -LiteralPath "$destination\uninstall.exe")
+if ($ours) {
+    $ours = ((Test-Path -LiteralPath "$engine\worker.py") -and (Test-Path -LiteralPath $target)) -or
+        ((Test-Path -LiteralPath "$previous\engine\worker.py") -and (Test-Path -LiteralPath "$previous\Synapse.exe"))
+}
+if ($others -and !$ours) {
+    throw "Choose another folder to install to. This one has something else in it: $($others -join ', ')"
+}
+if (Test-Inside $destination $repo) { throw 'Choose a folder to install to outside this repository.' }
+$used = $repo, $Config, $machine.data, $machine.python, $machine.runtimes.vulkan, $machine.runtimes.cuda
+foreach ($path in $used | Where-Object { $_ }) {
+    if ($engine, $previous, $new | Where-Object { Test-Inside $path $_ }) {
+        throw "Every update replaces the folder that $path is in. Move it, or choose another folder to install to."
+    }
+}
 foreach ($item in $machine.env.PSObject.Properties) {
     $value = if ($item.Name -eq 'PATH') { "$($item.Value);$env:PATH" } else { $item.Value }
     Set-Item -LiteralPath "env:$($item.Name)" -Value $value
@@ -60,24 +86,25 @@ if (!$SkipBuild) {
         }
     }
 }
-if (Get-Process -Name Synapse -ErrorAction SilentlyContinue | Where-Object Path -eq $target) {
-    throw 'Close Synapse before updating.'
+if (Get-Process | Where-Object { $_.Path -and (Test-Inside $_.Path $destination) }) {
+    throw 'Close Synapse and its running tests before updating.'
 }
 
 $python = $machine.python
 if (!$python) {
-    $venv = Join-Path $destination '.venv'
-    $python = Join-Path $venv 'Scripts\python.exe'
     $lock = Join-Path $repo 'engine\requirements.txt'
-    $done = Join-Path $venv 'requirements.txt'
-    if (!(Test-Path -LiteralPath $python)) {
-        Invoke-Step 'Install 64-bit Python 3.12 first.' { py -3.12 -m venv $venv }
-    }
-    if (!(Test-Path -LiteralPath $done) -or (Get-FileHash $lock).Hash -ne (Get-FileHash $done).Hash) {
+    $ready = $venv | Where-Object {
+        (Test-Path -LiteralPath "$_\requirements.txt") -and
+        (Get-FileHash -LiteralPath "$_\requirements.txt").Hash -eq (Get-FileHash -LiteralPath $lock).Hash
+    } | Select-Object -First 1
+    $python = Join-Path $(if ($ready) { $ready } else { "$new\.venv" }) 'Scripts\python.exe'
+    if (!$ready) {
+        # The installed version keeps the environment it was tested with.
+        Invoke-Step 'Install 64-bit Python 3.12 first.' { py -3.12 -m venv "$new\.venv" }
         Invoke-Step 'Python packages could not be installed.' {
             & $python -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r $lock
         }
-        Copy-Item -LiteralPath $lock -Destination $done
+        Copy-Item -LiteralPath $lock -Destination "$new\.venv"
     }
 }
 
@@ -96,22 +123,43 @@ try {
     }
 } finally { Pop-Location }
 
-New-Item -ItemType Directory -Force -Path $destination | Out-Null
-$engine = Join-Path $destination 'engine'
-if (Test-Path -LiteralPath $target) {
-    # Kept for a rollback. The engine copies the database itself before it changes it.
-    $previous = Join-Path $destination 'previous'
-    if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
-    New-Item -ItemType Directory -Path $previous | Out-Null
-    Copy-Item -LiteralPath $target, $engine -Destination $previous -Recurse
-}
-Copy-Item -LiteralPath "$build\release\synapse.exe" -Destination $target
-if (Test-Path -LiteralPath $engine) { Remove-Item -LiteralPath $engine -Recurse -Force }
-New-Item -ItemType Directory -Path $engine | Out-Null
-Get-ChildItem "$repo\engine\*.py" -Exclude 'test_*' | Copy-Item -Destination $engine
+# Everything is prepared in a folder of its own, so a fault up to here changes nothing.
+New-Item -ItemType Directory -Force -Path $new | Out-Null
+New-Item -ItemType Directory -Path "$new\engine" | Out-Null
+Copy-Item -LiteralPath "$build\release\synapse.exe" -Destination "$new\Synapse.exe"
+Get-ChildItem "$repo\engine\*.py" -Exclude 'test_*' | Copy-Item -Destination "$new\engine"
 $app = [ordered]@{}
 foreach ($key in 'python', 'data', 'runtimes', 'cli') { if ($machine.$key) { $app[$key] = $machine.$key } }
-$app | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$destination\synapse.json" -Encoding UTF8
+Save-Settings $app "$new\synapse.json"
+
+# The old version is kept once it is complete. After an interrupted update it is kept already.
+if ((Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath "$engine\worker.py")) {
+    New-Item -ItemType Directory -Path "$new\previous" | Out-Null
+    Copy-Item -LiteralPath $target, $engine -Destination "$new\previous" -Recurse
+    $old = Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (!$old.python -and !(Test-Path -LiteralPath "$new\.venv")) {
+        $old | Add-Member -NotePropertyName python -NotePropertyValue "$venv\Scripts\python.exe"
+    }
+    Save-Settings $old "$new\previous\synapse.json"
+    if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
+    Move-Item -LiteralPath "$new\previous" -Destination $previous
+}
+if (Test-Path -LiteralPath $engine) {
+    try { Move-Item -LiteralPath $engine -Destination "$new\engine.old" }
+    catch { throw "Nothing was installed. Another program is using $engine." }
+}
+Move-Item -LiteralPath "$new\synapse.json" -Destination $settings -Force
+if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination "$new\old.exe" }
+if (Test-Path -LiteralPath "$new\.venv") {
+    if (Test-Path -LiteralPath $venv) {
+        $wanted = (Test-Path -LiteralPath $previous) -and !(Test-Path -LiteralPath "$previous\.venv")
+        Move-Item -LiteralPath $venv -Destination $(if ($wanted) { $previous } else { "$new\venv.old" })
+    }
+    Move-Item -LiteralPath "$new\.venv" -Destination $venv
+}
+Move-Item -LiteralPath "$new\engine" -Destination $engine
+Move-Item -LiteralPath "$new\Synapse.exe" -Destination $target
+Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue
 
 $runtime = if ($machine.runtimes.vulkan) { $machine.runtimes.vulkan } else { Join-Path $appData 'runtime\vulkan' }
 if (!(Test-Path -LiteralPath "$runtime\llama-server.exe")) {

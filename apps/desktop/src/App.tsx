@@ -123,6 +123,8 @@ type Outgoing = {
   provider: string;
   task?: Task;
   share?: boolean;
+  /** A repeated message. The draft and the selected provider stay as they are. */
+  again?: boolean;
 };
 type Page =
   "Conversation" | "Tasks" | "Review" | "Agents" | "Usage" | "Settings";
@@ -331,10 +333,19 @@ function Desktop({ data }: { data: Init }) {
     saves.current = result.catch(() => {});
     return result;
   }
-  const newer = useUpdate(async () => {
+  /** Settles once everything on screen is stored. */
+  async function stored() {
     await saves.current;
     if (committed.current !== newest.current) await commit(newest.current);
+    warn("");
+  }
+  const newer = useUpdate(async () => {
+    // Also covers what shows no reply, such as a model test or the tests of a project.
+    if ((await request("status")).busy)
+      throw Error("Finish or stop what is running first.");
+    await stored();
   });
+  const closing = newer.stage === "closing";
   useEffect(() => {
     if (ws === committed.current) return;
     commit(ws).then(
@@ -377,7 +388,7 @@ function Desktop({ data }: { data: Init }) {
       kinds: [[format === "md" ? "Markdown" : "JSON", format]],
     });
     if (!path) return;
-    await saves.current;
+    await stored();
     await request("export", { kind, key: row.id, path });
     close();
     notify("Exported to " + path);
@@ -428,6 +439,7 @@ function Desktop({ data }: { data: Init }) {
     const user: Message = {
         role: "user",
         content: o.text,
+        time: Date.now(),
         shared: prompt !== o.text || undefined,
       },
       bot: Message = {
@@ -444,8 +456,8 @@ function Desktop({ data }: { data: Init }) {
       ...(past?.messages ?? []),
       { role: "user", content: prompt },
     ];
-    const measured = (c: Context) => ({
-      context: { ...c, provider: id, at: o.thread.messages.length + 2 },
+    const measured = (c: Context, turns = 2) => ({
+      context: { ...c, provider: id, at: o.thread.messages.length + turns },
     });
     update((w) => ({
       ...w,
@@ -454,7 +466,7 @@ function Desktop({ data }: { data: Init }) {
         t.id === tid
           ? {
               ...t,
-              provider: id,
+              provider: o.again ? t.provider : id,
               title: t.messages.length
                 ? t.title
                 : t.title === "New conversation"
@@ -466,10 +478,10 @@ function Desktop({ data }: { data: Init }) {
       ),
     }));
     if (o.task) taskEdit(o.task, { status: "Running" });
-    if (!o.task) edit((d) => ({ ...d, [tid]: "" }));
+    if (!o.task && !o.again) edit((d) => ({ ...d, [tid]: "" }));
+    if (!o.again) reason(false);
     close();
     go("Conversation");
-    reason(false);
     run({ thread: tid, provider: id, phase: "Starting…" });
     const started = performance.now(),
       since = (time: number) => Math.round(time - started);
@@ -546,9 +558,10 @@ function Desktop({ data }: { data: Init }) {
       };
       threadEdit(tid, (t) => ({
         messages: [...t.messages.slice(0, -1), reply],
-        // A turn without a reply is not sent again, so its measurement is void.
+        // A turn without a reply is not sent again, so its measurement is void. A reply
+        // that was cut off has not been measured.
         ...(answer && !external && result.context
-          ? measured(result.context)
+          ? measured(result.context, error || result.stopped ? 1 : 2)
           : sized && { context: undefined }),
       }));
       if (result.warning) notify(Error(result.warning));
@@ -650,7 +663,7 @@ function Desktop({ data }: { data: Init }) {
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (modal) return;
+      if (modal || closing) return;
       const k = e.key.toLowerCase();
       if (e.ctrlKey && ["b", "n", "k", "m"].includes(k)) {
         e.preventDefault();
@@ -874,6 +887,9 @@ function Desktop({ data }: { data: Init }) {
             draft={draft}
             edit={write}
             send={submit}
+            again={(text, id) =>
+              send({ text, thread, provider: id, again: true })
+            }
             prepare={prepare}
             loading={replying}
             drawn={drawn}
@@ -936,7 +952,11 @@ function Desktop({ data }: { data: Init }) {
             choose={(t) => select(t.id)}
             make={() => open("task")}
             pause={pause}
-            origin={() => chat(task!.origin!)}
+            origin={
+              ws.threads.some((t) => t.id === task?.origin)
+                ? () => chat(task!.origin!)
+                : undefined
+            }
             chat={() => chat(task!.thread)}
             review={review}
             run={() =>
@@ -1065,6 +1085,12 @@ function Desktop({ data }: { data: Init }) {
             tasks: list.filter(
               (t) => modal === "projects" || t.thread === thread.id,
             ).length,
+            copies: list.filter(
+              (t) =>
+                modal === "threads" &&
+                t.origin === thread.id &&
+                t.thread !== thread.id,
+            ).length,
           }}
           busy={busy}
           close={close}
@@ -1101,6 +1127,14 @@ function Desktop({ data }: { data: Init }) {
               );
           }}
         />
+      )}
+      {closing && (
+        <Dialog title="Updating Synapse">
+          <p>
+            Synapse closes, installs version {newer.found?.version} and opens
+            again.
+          </p>
+        </Dialog>
       )}
       <div role="status">{!fault && message}</div>
       <div role="alert">{fault && message}</div>

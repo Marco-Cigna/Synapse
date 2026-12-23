@@ -6,10 +6,15 @@ Reads the Python packages of the environment that runs it, the packages in the l
 interface build and the Rust crates in Cargo.lock. Parts that ship without their licence
 have it in tools/licences. Stops if any licence text is missing."""
 
+import hashlib
+import io
 import json
 import re
 import subprocess
 import sys
+import tarfile
+import urllib.request
+from functools import lru_cache
 from collections import defaultdict
 from importlib.metadata import distributions
 from pathlib import Path
@@ -48,6 +53,41 @@ def parts():
         yield fields["Name"], fields["Licence"], fields["Source"], [text]
 
 
+@lru_cache(maxsize=None)
+def crate_texts(name, version, digest):
+    key = f"{name}-{version}"
+    if key == "wit-bindgen-rt-0.39.0":
+        return [
+            (ROOT / "tools/licences/wit-bindgen-rt.txt")
+            .read_text("utf8")
+            .split("\n\n", 1)[1]
+        ]
+    if not re.fullmatch(r"[\w.+-]+", key) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise SystemExit(f"Invalid crate metadata for {key}")
+    cache = APP / "src-tauri/target/package/cache" / digest
+    if cache.exists():
+        data = cache.read_bytes()
+    else:
+        url = f"https://static.crates.io/crates/{name}/{key}.crate"
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = response.read()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit(f"Checksum mismatch for {key}")
+    if not cache.exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(data)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        return [
+            archive.extractfile(member).read().decode("utf8", errors="replace")
+            for member in archive
+            if member.isfile()
+            and (
+                LICENCE.match(Path(member.name).name)
+                or (name == "r-efi" and member.name == f"{key}/AUTHORS")
+            )
+        ]
+
+
 def python(folder):
     """Python itself and its packages, with the Rust crates that some are built from."""
     wanted = re.findall(
@@ -73,11 +113,28 @@ def python(folder):
             if file.name.endswith(".cyclonedx.json"):
                 for part in json.loads(file.read_text("utf8")).get("components", []):
                     names = [x.get("expression") for x in part.get("licenses", [])]
+                    if part["bom-ref"].startswith("path+"):
+                        if plain(part["name"]) != name and not (
+                            name == "cryptography"
+                            and part["name"].startswith("cryptography-")
+                        ):
+                            raise SystemExit(f"Check the licence for {part['name']}")
+                        source, found_texts = home, texts(folder, files)
+                    else:
+                        source = (
+                            f"https://crates.io/crates/{part['name']}/{part['version']}"
+                        )
+                        hashes = {
+                            h["alg"]: h["content"] for h in part.get("hashes", [])
+                        }
+                        found_texts = crate_texts(
+                            part["name"], part["version"], hashes.get("SHA-256", "")
+                        )
                     yield (
                         f"{part['name']} {part['version']}, in {meta['Name']}",
                         " AND ".join(filter(None, names)),
-                        f"https://crates.io/crates/{part['name']}/{part['version']}",
-                        None,
+                        source,
+                        found_texts,
                     )
 
 
@@ -151,12 +208,12 @@ def write(target, packages=None, extra=()):
     for title, items in groups.items():
         lines += ["", title.upper(), ""]
         for name, licence, home, found in items:
-            if found == [] or not licence:
+            if not found or not any(t.strip() for t in found) or not licence:
                 raise SystemExit(
                     f"No licence text for {name}. Add it to tools/licences."
                 )
             lines.append(f"{name}\n    {licence}\n    {home}")
-            for text in found or []:
+            for text in found:
                 # The same text differs in little but its line breaks.
                 users[" ".join(text.split())].append((name, text.strip("\n")))
     lines += ["", "LICENCE TEXTS"]

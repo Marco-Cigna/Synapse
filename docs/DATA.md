@@ -16,7 +16,7 @@ Open **Export or delete** from the menu beside a conversation, from **Project de
 
 | Format | Contents |
 |---|---|
-| Markdown | The messages, with who wrote them and when |
+| Markdown | The messages, with the author and any recorded timestamp |
 | JSON | Everything stored about the conversation or project, including notes, tasks, reviews and folder paths |
 | CSV, for usage | One row per request: time in UTC, provider, model, status, token counts, cost and duration |
 
@@ -26,10 +26,13 @@ Exports are plain files, so look through them before you share them. A JSON expo
 
 Deleting a conversation removes its messages, notes, tasks and patch reviews. Deleting a project does this for everything in it. Usage records are deleted by age or all at once. None of it can be undone.
 
-Synapse then rewrites the database, so no earlier wording stays in the file, and does the same with `synapse.previous.sqlite`. It does not touch:
+Clearing Usage removes its records and exports made afterwards omit them. Figures saved beside replies remain in conversation exports until you delete the conversation.
+
+Synapse attempts to clear deleted content from the current and previous databases. Check any warnings about incomplete cleanup. Other copies can survive, including:
 
 - token totals, which no longer show the conversation they came from
-- your project folder and the branches a review created
+- titles and briefs copied to separate tasks
+- your project folder, branches and Git objects written during patch preview, even if you never approve the patch
 - files you exported or backed up, and anything a CLI provider keeps
 - traces that any deleted file leaves in the free space of a drive
 
