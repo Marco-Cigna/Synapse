@@ -14,7 +14,7 @@ A model can only read a limited number of tokens at once. Synapse measures that 
 | **Context** (click the ring, or type `/context`) | Tokens held by instructions, notes, conversation and draft, plus free space and the part held for the reply. |
 | Line in the conversation | Where earlier messages were compacted. **View notes** shows exactly what the model kept. |
 | Each reply | Time, tokens in and tokens out. Hover for cache, reasoning, cost and model. |
-| **Usage** (sidebar, or type `/usage`) | Totals, tokens per day, a table by model, and plan limits when a CLI reports them. |
+| **Usage** (sidebar, or type `/usage`) | Totals, tokens per day, a table by model, and the plan limits of each enabled CLI. |
 
 `/compact` makes room straight away. Add a focus to keep more detail on one subject: `/compact the database schema`. The same actions are in Ctrl+K.
 
@@ -72,10 +72,11 @@ Input always includes cached tokens. A count that a provider does not report is 
 | Context in use | Exact | Latest call when reported, otherwise single-call turns only | Yes | Yes |
 | Window size | Yes | When reported in warm mode, otherwise set it in Settings | Yes | Yes |
 | Cost | None | No | Estimate | When reported in US dollars |
-| Plan limits | None | No | Yes | No |
+| Plan limits | None | Yes | Yes | Yes |
 
 - Codex adds up every model call in a turn. In warm mode Synapse uses the latest usage snapshot for the turn and the last model call for context. In one-shot mode the context is left blank after a tool call.
 - When Claude Code reports cumulative usage for a reused process, Synapse subtracts the previous totals before recording the reply.
+- Plan limits do not come with replies. Opening **Usage** [asks each enabled CLI](INTEGRATION.md#clis) for them, at most once a minute. This takes a few seconds and sends no prompt. It needs a sign-in with a plan, Claude Code 2.1.273 or later and Antigravity 1.5.22 or later. If a check fails, the last known figures stay until their limit resets.
 - Cost is an estimate made by the CLI. Your bill comes from the provider.
 - The adapters have handled live usage events. Independent checks against provider account statements are still pending.
 
@@ -83,6 +84,6 @@ Select **Include earlier turns** below your draft to share earlier exchanges and
 
 ## What is stored
 
-One row per request in the local database: time, provider, model, conversation, status, token counts, estimated cost and duration. Prompts and replies are never part of it. Stopped and failed requests are included, because their tokens were used.
+One row per request in the local database: time, provider, model, conversation, status, token counts, estimated cost and duration. The latest plan limits are kept as well. Prompts and replies are never part of it. Stopped and failed requests are included, because their tokens were used.
 
-The code is in [context.py](../engine/context.py), [usage.py](../engine/usage.py), `read_usage` in [agents.py](../engine/agents.py) and [tokens.ts](../apps/desktop/src/tokens.ts).
+The code is in [context.py](../engine/context.py), [usage.py](../engine/usage.py), [quota.py](../engine/quota.py), `read_usage` in [agents.py](../engine/agents.py) and [tokens.ts](../apps/desktop/src/tokens.ts).

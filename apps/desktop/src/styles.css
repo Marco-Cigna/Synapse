@@ -1019,11 +1019,14 @@ dialog .end small {
 }
 .limit {
   display: grid;
-  grid-template-columns: minmax(170px, 1fr) 2fr minmax(250px, 1fr);
+  grid-template-columns: clamp(170px, 31%, 240px) 1fr 250px;
   align-items: center;
   gap: 16px;
   padding: 10px 0;
   font-size: 13px;
+}
+.limit span {
+  text-wrap: balance;
 }
 .limit .bar {
   background: var(--edge);

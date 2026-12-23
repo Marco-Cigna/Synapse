@@ -27,13 +27,15 @@ from profiles import (
     sync,
 )
 from inference import Runtime
-import agents, review, usage, workflow
+import agents, quota, review, usage, workflow
 from pydantic import ValidationError
 
 write_lock = threading.Lock()
 stop = threading.Event()
 runtime = Runtime()
 running = None
+checking = {name: threading.Lock() for name in quota.READERS}
+checked = {}
 
 
 def emit(i):
@@ -111,7 +113,6 @@ def generate(req, cfg, send):
             usage.record(
                 DATA,
                 stats,
-                stats.pop("limits", {}).values(),
                 provider=name,
                 model=stats["model"],
                 cloud=name in cfg.cli,
@@ -131,6 +132,22 @@ def generate(req, cfg, send):
         **{k: stats[k] for k in keys if k in stats},
         **extra,
     )
+
+
+def enabled(cfg):
+    return [name for name, cli in cfg.cli.items() if cli.enabled and not cfg.localOnly]
+
+
+def limits(name, send):
+    """Ask a CLI for its plan limits, at most once a minute."""
+    try:
+        with checking[name]:
+            if time.monotonic() - checked.get(name, float("-inf")) > 60:
+                usage.renew(DATA, name, quota.read(name))
+                checked[name] = time.monotonic()
+        send("done")
+    except Exception as e:
+        send("error", message=str(e)[:500])
 
 
 def request(req, db, send):
@@ -168,7 +185,14 @@ def request(req, db, send):
         return {"settings": json.loads(item[0])}
 
     if op == "usage":
-        return usage.report(db, req.get("days", 30), req.get("thread", ""))
+        days, thread = req.get("days", 30), req.get("thread", "")
+        return usage.report(db, days, thread, enabled(cfg))
+    if op == "limits":
+        name = req.get("provider")
+        if name not in enabled(cfg):
+            return {}
+        threading.Thread(target=limits, args=(name, send), daemon=True).start()
+        return None
     if op == "status":
         return {"loaded": runtime.loaded(), "busy": busy}
     if op == "prepare":

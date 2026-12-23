@@ -1,6 +1,6 @@
 """Adapters for CLIs the user installed. No API credentials or shell interpolation."""
 
-import os, shutil, subprocess, json, time, tempfile
+import os, re, shutil, subprocess, json, time, tempfile
 from pathlib import Path
 from cli_transport import CliProcess
 from cli_sessions import Sessions, shared_history
@@ -26,6 +26,21 @@ PROGRAMS = {
 }
 # Where a proxy, a company certificate or moved CLI settings are found. No keys.
 NETWORK = "HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY NODE_EXTRA_CA_CERTS SSL_CERT_FILE CODEX_HOME CLAUDE_CONFIG_DIR"
+# None of the user's own hooks, plugins, commands or tools run, and no session is saved.
+CLAUDE = (
+    "-p",
+    "--restricted",
+    "--strict-mcp-config",
+    "--tools",
+    "",
+    "--no-session-persistence",
+    "--verbose",
+    "--output-format",
+    "stream-json",
+)
+
+# Antigravity sends this notice as reply text and ends the turn as if it had answered.
+USED_UP = re.compile(r"\s*\u26a0\W*([\w ]{0,40}\bquota reached\..*)", re.S)
 
 
 def folders():
@@ -53,44 +68,45 @@ def binary(name):
     raise ValueError(f"{name} CLI missing. Check your installation.")
 
 
+def probe(name, *args, timeout=12):
+    """Run one of a CLI's own status commands. None of them sends a prompt."""
+    return subprocess.run(
+        [binary(name), *args],
+        env=cleanenv(NETWORK),
+        cwd=DATA,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        creationflags=NO_WINDOW,
+    )
+
+
 def check(name, *, include_version=True):
     try:
-        exe = binary(name)
-
-        def probe(*args):
-            return subprocess.run(
-                [exe, *args],
-                env=cleanenv(NETWORK),
-                cwd=DATA,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=12,
-                creationflags=NO_WINDOW,
-            )
-
         version = (
-            probe("--version").stdout.decode(errors="replace").strip()[:50]
+            probe(name, "--version").stdout.decode(errors="replace").strip()[:50]
             if include_version
             else ""
         )
         # Say which kind of sign-in will be used, because they are billed differently.
-        how = ""
+        how, plan = "", True
         if name == "codex":
-            r = probe("login", "status")
+            r = probe(name, "login", "status")
             ok = r.returncode == 0
             plan = b"chatgpt" in (r.stdout + r.stderr).lower()
             how = " · ChatGPT plan" if plan else " · API billing"
         elif name == "claude":
-            r = probe("auth", "status", "--json")
+            r = probe(name, "auth", "status", "--json")
             s = json.loads(r.stdout or b"{}")
             ok = s.get("loggedIn") and s.get("apiProvider") == "firstParty"
             plan = s.get("authMethod") == "claude.ai"
             how = " · Claude plan" if plan else " · API billing"
         else:
-            ok = probe("login", "--status").returncode == 0
+            ok = probe(name, "login", "--status").returncode == 0
         return {
             "version": version,
             "ready": bool(ok),
+            "plan": plan,
             "status": "Signed in" + how if ok else "Check account sign-in",
         }
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -115,19 +131,7 @@ def argv(name, path, model):
             args += ["--model", model]
         args += ["-"]
     elif name == "claude":
-        args += [
-            "-p",
-            "--restricted",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-            "--tools",
-            "",
-            "--no-session-persistence",
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            "--include-partial-messages",
-        ]
+        args += [*CLAUDE, "--disable-slash-commands", "--include-partial-messages"]
         if model:
             args += ["--model", model]
     elif name == "antigravity":
@@ -158,7 +162,13 @@ def read_event(name, e, started):
     else:
         u = e.get("params", {}).get("update", {})
         if u.get("sessionUpdate") == "agent_message_chunk":
-            return u.get("content", {}).get("text", "")
+            text = u.get("content", {}).get("text", "")
+            notice = not started and USED_UP.match(text)
+            if notice:
+                raise ValueError(
+                    f"Antigravity: {notice[1].strip()} Open Usage to see each limit."
+                )
+            return text
     return ""
 
 
@@ -216,14 +226,6 @@ def read_usage(name, e, stats):
             elif inner.get("type") == "message_delta" and "prompt" in stats:
                 wrote = number((inner.get("usage") or {}).get("output_tokens"))
                 stats["used"] = stats["prompt"] + (wrote or 0)
-        elif kind == "rate_limit_event":
-            u = e.get("rate_limit_info") or {}
-            resets = number(u.get("resetsAt"))
-            if resets:
-                resets = int(resets / 1000 if resets > 1e11 else resets)
-            label = str(u.get("rateLimitType") or "plan")[:40]
-            status, used = str(u.get("status"))[:40], number(u.get("utilization"))
-            stats.setdefault("limits", {})[label] = (label, status, used, resets)
         elif kind == "result":
             models = e.get("modelUsage") or {}
             for u in models.values():

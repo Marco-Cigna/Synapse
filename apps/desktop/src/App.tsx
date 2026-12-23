@@ -819,7 +819,14 @@ function Desktop({ data }: { data: Init }) {
             notify={notify}
           />
         )}
-        {page === "Usage" && <UsageView notify={notify} />}
+        {page === "Usage" && (
+          <UsageView
+            notify={notify}
+            clis={Object.keys(cfg.cli).filter(
+              (id) => !cfg.localOnly && cfg.cli[id].enabled,
+            )}
+          />
+        )}
         {page === "Tasks" && (
           <Tasks
             list={list}

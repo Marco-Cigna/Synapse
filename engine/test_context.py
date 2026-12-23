@@ -1,5 +1,6 @@
 """Window fitting, compaction and the usage ledger, against a fake model server."""
 
+import queue
 import sqlite3
 import tempfile
 import threading
@@ -9,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-import agents, context, inference, profiles, usage, worker, workflow
+import agents, context, inference, profiles, quota, usage, worker, workflow
 
 
 def words(n, name="word"):
@@ -310,7 +311,6 @@ class LedgerTests(unittest.TestCase):
             self.assertIsNone(scope)
             self.assertIsNone(current)
             stats.update(model="big", input=100, output=20, cost=0.5)
-            stats["limits"] = {"five_hour": ("five_hour", "allowed", 0.3, None)}
 
         kind, data = self.generate("local", local)
         self.assertEqual((kind, data["context"]["used"]), ("done", 15))
@@ -321,7 +321,6 @@ class LedgerTests(unittest.TestCase):
         report = self.report(days=7)
         self.assertEqual([r["model"] for r in report["rows"]], ["big", "Test"])
         self.assertEqual(report["rows"][0]["day"], report["today"])
-        self.assertEqual(report["limits"][0]["used"], 0.3)
         # Counts only. The prompt must never reach this table.
         self.assertNotIn("hi", str(self.db.execute("SELECT * FROM usage").fetchall()))
 
@@ -347,14 +346,79 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(kind, "done")
         self.assertIn("not saved", data["warning"])
 
-    def test_old_and_expired_rows(self):
+    def test_each_enabled_cli_is_asked_for_its_own_limits(self):
+        replies, cfg = queue.Queue(), profiles.Settings()
+        answers = {
+            "codex": [ValueError("no"), [("Weekly limit", "allowed", 0.5, None)]],
+            "claude": [
+                [
+                    ("Weekly limit", "allowed", 0, None),
+                    ("5-hour limit", "rejected", 1, None),
+                    ("Ended limit", "rejected", 1, 1),
+                ]
+            ],
+        }
+
+        def read(name):
+            answer = answers[name].pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def ask(name):
+            now = worker.request(
+                {"op": "limits", "provider": name},
+                self.db,
+                lambda kind, **data: replies.put((kind, data)),
+            )
+            return replies.get(timeout=10) if now is None else now
+
+        def shown():
+            limits = self.report(days=1)["limits"]
+            return [(x["provider"], x["kind"]) for x in limits]
+
+        self.db.execute("INSERT INTO limits VALUES('codex','Old','allowed',0.5,NULL)")
+        self.db.commit()
+        with (
+            patch.object(worker, "DATA", self.root),
+            patch.object(worker, "checked", {}),
+            patch.object(worker, "current", return_value=(1, cfg)),
+            patch.object(quota, "read", side_effect=read) as reads,
+        ):
+            for name in ("codex", "claude", "local", None):
+                self.assertEqual(ask(name), {})
+            for name in ("codex", "claude"):
+                cfg.cli[name].enabled = True
+            self.assertEqual((ask("codex"), shown()), ({}, []))
+            reads.assert_not_called()
+            cfg.localOnly = False
+            self.assertEqual(ask("antigravity"), {})
+            self.assertEqual(ask("codex"), ("error", {"message": "no"}))
+            self.assertEqual(shown(), [("codex", "Old")])
+            for _ in range(2):
+                self.assertEqual(ask("codex"), ("done", {}))
+                self.assertEqual(ask("claude"), ("done", {}))
+            self.assertEqual(
+                shown(),
+                [
+                    ("codex", "Weekly limit"),
+                    ("claude", "Weekly limit"),
+                    ("claude", "5-hour limit"),
+                ],
+            )
+            self.assertEqual(
+                [x.args[0] for x in reads.call_args_list], ["codex", "codex", "claude"]
+            )
+            cfg.cli["claude"].enabled = False
+            self.assertEqual(shown(), [("codex", "Weekly limit")])
+
+    def test_old_rows(self):
         self.db.execute(
             "INSERT INTO usage(at,provider,model,cloud,kind,thread,status,input) VALUES(1,'x','x',0,'generate','','done',5)"
         )
-        self.db.execute("INSERT INTO limits VALUES('claude','five_hour','allowed',1,1)")
         self.db.commit()
         report = self.report(days=30)
-        self.assertEqual((report["rows"], report["limits"]), ([], []))
+        self.assertEqual(report["rows"], [])
 
 
 class ReportTests(unittest.TestCase):
@@ -401,15 +465,6 @@ class ReportTests(unittest.TestCase):
                 "event": {"type": "message_delta", "usage": {"output_tokens": 40}},
             },
             {
-                "type": "rate_limit_event",
-                "rate_limit_info": {
-                    "status": "allowed",
-                    "rateLimitType": "five_hour",
-                    "utilization": 0.34,
-                    "resetsAt": 1798000000000,
-                },
-            },
-            {
                 "type": "result",
                 "total_cost_usd": 0.02,
                 "modelUsage": {
@@ -432,9 +487,6 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((stats["used"], stats["window"]), (3250, 200000))
         self.assertEqual((stats["input"], stats["cached"]), (3215, 3000))
         self.assertEqual((stats["output"], stats["cost"]), (130, 0.02))
-        self.assertEqual(
-            stats["limits"]["five_hour"], ("five_hour", "allowed", 0.34, 1798000000)
-        )
 
     def test_acp(self):
         def update(**u):

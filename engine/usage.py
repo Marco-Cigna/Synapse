@@ -32,7 +32,7 @@ def add(stats, **values):
             stats[key] = stats.get(key, 0) + value
 
 
-def record(folder, stats, limits=(), **row):
+def record(folder, stats, **row):
     """Write one finished request from the thread that ran it."""
     row.update({k: stats.get(k) for k in COUNTS}, at=int(time.time()))
     with closing(sqlite3.connect(folder / "synapse.sqlite", timeout=5)) as db, db:
@@ -40,9 +40,15 @@ def record(folder, stats, limits=(), **row):
             f"INSERT INTO usage({','.join(row)}) VALUES({','.join('?' * len(row))})",
             tuple(row.values()),
         )
+
+
+def renew(folder, provider, limits):
+    """Replace every plan limit known for one provider."""
+    with closing(sqlite3.connect(folder / "synapse.sqlite", timeout=5)) as db, db:
+        db.execute("DELETE FROM limits WHERE provider=?", (provider,))
         db.executemany(
             "INSERT OR REPLACE INTO limits VALUES(?,?,?,?,?)",
-            [(row["provider"], *x) for x in limits],
+            [(provider, *x) for x in limits],
         )
 
 
@@ -52,7 +58,7 @@ def rows(db, sql, *args):
     return [dict(zip(names, r)) for r in cursor]
 
 
-def report(db, days, thread=""):
+def report(db, days, thread="", clis=()):
     """Totals by local calendar day and model, or for one conversation."""
     if thread:
         return rows(db, f"SELECT {TOTALS} FROM usage WHERE thread=?", thread)[0]
@@ -67,9 +73,13 @@ def report(db, days, thread=""):
             GROUP BY day,provider,model,cloud ORDER BY day""",
             since,
         ),
-        "limits": rows(
-            db,
-            "SELECT * FROM limits WHERE resets IS NULL OR resets>? ORDER BY provider,kind",
-            int(time.time()),
-        ),
+        "limits": [
+            x
+            for x in rows(
+                db,
+                "SELECT * FROM limits WHERE resets IS NULL OR resets>? ORDER BY rowid",
+                int(time.time()),
+            )
+            if x["provider"] in clis
+        ],
     }

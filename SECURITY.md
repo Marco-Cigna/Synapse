@@ -8,7 +8,7 @@
 
 - The interface talks to the engine through a private pipe. Nothing listens on the network except the llama.cpp server, which accepts connections from this PC only, on a random port with a new key each time it starts.
 - Messages, model output and patches are shown as text. HTML in them does not run.
-- Local CLIs are off by default. Once enabled, sending a message or running a task passes its text directly to the selected CLI for processing by its provider. This includes text attached to the prompt. Earlier turns and compacted notes are excluded unless you select **Include earlier turns** for that message. With **Keep warm** on, the CLI starts when you begin typing and may contact its provider. It does not receive your draft until you send it.
+- Local CLIs are off by default. Once enabled, sending a message or running a task passes its text directly to the selected CLI for processing by its provider. This includes text attached to the prompt. Earlier turns and compacted notes are excluded unless you select **Include earlier turns** for that message. With **Keep warm** on, the CLI starts when you begin typing and may contact its provider. It does not receive your draft until you send it. Opening **Usage** asks each enabled CLI for its plan limits, without a prompt or any of your text.
 - A CLI runs in an empty temporary folder with a reduced environment. API keys in environment variables are not passed on. Synapse stores no keys or passwords.
 - Patches are applied in a separate Git worktree. Your checked-out branch is not changed and nothing is pushed.
 - The installer verifies checksums for Python packages and for the llama.cpp download.

@@ -26,7 +26,7 @@ def request(process, cancel, method, **params):
     if cancel.is_set():
         return {}
     ident = next(process.ids)
-    process.rpc(id=ident, method=method, params=params)
+    process.rpc(id=ident, method=method, **({"params": params} if params else {}))
     for event in incoming(process, cancel):
         if event.get("id") != ident:
             continue
@@ -38,19 +38,27 @@ def request(process, cancel, method, **params):
     return {}
 
 
+def connect(process, cancel):
+    hello = {"name": "synapse", "version": "0.1.0"}
+    request(process, cancel, "initialize", clientInfo=hello)
+    if not cancel.is_set():
+        process.rpc(method="initialized")
+
+
+def limits(process, cancel):
+    """Plan limits, read without opening a thread."""
+    process.deadline = time.monotonic() + process.first_timeout
+    connect(process, cancel)
+    return request(process, cancel, "account/rateLimits/read")
+
+
 def open_thread(process, folder, model, cancel):
     """Open a fresh read-only thread. Codex connects to its provider as soon as it exists."""
     process.deadline = time.monotonic() + process.first_timeout
     if not process.sessions:
-        request(
-            process,
-            cancel,
-            "initialize",
-            clientInfo={"name": "synapse", "version": "0.1.0"},
-        )
+        connect(process, cancel)
         if cancel.is_set():
             return None
-        process.rpc(method="initialized")
         config = request(process, cancel, "config/read", includeLayers=False).get(
             "config", {}
         )

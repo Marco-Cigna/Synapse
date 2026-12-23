@@ -46,18 +46,35 @@ else:
  assert sys.stdin.read().strip()=="test"
  if name=="codex":
     response(type="item.completed",item={"type":"agent_message","text":"response"})
+    response(type="turn.completed",usage=["unexpected shape"])
     response(type="turn.completed",usage={"input_tokens":10,"cached_input_tokens":4,"output_tokens":2})
  else:
     response(type="system",subtype="init",model="main")
     response(type="stream_event",event={"type":"message_start","message":{"usage":{"input_tokens":10}}})
     response(type="stream_event",event={"delta":{"text":"response"}})
     response(type="stream_event",event={"type":"message_delta","usage":{"output_tokens":2}})
-    response(type="rate_limit_event",rate_limit_info=["unexpected shape"])
     response(type="result",result="response",modelUsage={"main":{"inputTokens":10,"outputTokens":2,"contextWindow":1000}})
 """
 
+NOTICE = "\n\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 12h3m4s.\n"
+
 
 class TransportTests(unittest.TestCase):
+    def test_only_the_notice_itself_counts_as_used_up(self):
+        def read(text, started=False):
+            update = {"sessionUpdate": "agent_message_chunk", "content": {"text": text}}
+            event = {"params": {"update": update}}
+            return agents.read_event("antigravity", event, started)
+
+        with self.assertRaisesRegex(ValueError, "^Antigravity: Individual quota"):
+            read(NOTICE)
+        self.assertEqual(read(NOTICE, started=True), NOTICE)
+        for text in (
+            "\u26a0 Check the quota reached by each user.",
+            "The log says: Individual quota reached.",
+        ):
+            self.assertEqual(read(text), text)
+
     def test_warm_acp_isolates_turns_and_discards_interrupted_process(self):
         command = [sys.executable, "-I", "-u", "-c", FAKE, "antigravity"]
         cancel = threading.Event()

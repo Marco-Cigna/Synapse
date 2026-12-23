@@ -47,6 +47,7 @@ Turn on **Allow local CLIs**, then enable the CLI you want. Turning off **Allow 
 | | Codex | Claude Code | Antigravity |
 |---|---|---|---|
 | Sign-in check | `codex login status` | `claude auth status --json` | `agy login --status` |
+| Plan limits | `account/rateLimits/read` in `codex app-server` | `claude -p /usage` in restricted mode | `agy usage --json` |
 | Default | `codex exec`, read-only sandbox, no saved session, your config and rules ignored | `claude -p`, restricted mode, no tools, no MCP servers, no saved session | ACP over stdio in its sandbox, no MCP servers, permission requests refused |
 
 Synapse looks for each program on `PATH`, then in the usual per-user install folders. It starts the native `.exe` only, because npm's `.cmd` shims would pass text through the Windows command line.
@@ -54,6 +55,8 @@ Synapse looks for each program on `PATH`, then in the usual per-user install fol
 Each CLI process starts in an empty temporary folder. The CLI receives basic Windows variables plus proxy, certificate and CLI folder settings. API keys in environment variables are left out.
 
 **Local CLI** means Synapse starts the command-line tool installed on your PC. Its provider processes the prompt remotely. **Send** and **Run task** pass the message or task brief directly to the enabled CLI without a confirmation dialog. To include earlier replies and compacted notes, select **Include earlier turns** below the draft for that message.
+
+If a CLI reports that your quota is used up, Synapse shows an error and marks a task as failed. **Usage** lists the [plan limits](CONTEXT.md#what-each-provider-reports) of each enabled CLI. Reading them sends no prompt. Claude Code answers `/usage` itself, and Synapse names a model that does not exist, so the command cannot use up your plan.
 
 Expand the duration beside a CLI reply to see [sign-in, startup and response times](PERFORMANCE.md#local-cli-response-times). Version detection runs only during **Check sign-in** in Settings.
 
@@ -122,6 +125,7 @@ Each request is one JSON line with an `id` and an `op`. The engine answers with 
 | `prepare` | Get a warm CLI ready while its next message is typed. Carries no draft text. |
 | `generate`, `compact`, `cancel`, `unload` | Reply, make room, stop, free memory |
 | `usage` | Token counts for a number of `days` or one `thread` |
+| `limits` | Ask one enabled CLI, the `provider`, for its plan limits |
 | `probe` | CLI sign-in |
 | `pick`, `files`, `preview`, `test`, `apply` | File dialog, source files, patch review |
 

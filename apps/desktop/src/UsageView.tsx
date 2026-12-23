@@ -24,18 +24,19 @@ const date = (day: string) =>
     day: "numeric",
     month: "short",
   });
-const kinds: Record<string, string> = {
-  five_hour: "5-hour limit",
-  seven_day: "Weekly limit",
-  seven_day_opus: "Weekly Opus limit",
-  seven_day_sonnet: "Weekly Sonnet limit",
-  overage: "Extra usage",
-};
+const moment = (time: number) =>
+  new Date(time).toLocaleString(
+    [],
+    time - Date.now() > 6 * 864e5
+      ? { day: "numeric", month: "short" }
+      : { weekday: "short", hour: "2-digit", minute: "2-digit" },
+  );
 const states: Record<string, string> = {
   allowed: "Available",
   allowed_warning: "Nearly used",
   rejected: "Reached",
 };
+type Checks = Record<string, "waiting" | "done" | Error>;
 
 function Chart({ report, days }: { report: Report; days: number }) {
   const [at, point] = useState<number>();
@@ -167,18 +168,34 @@ function Chart({ report, days }: { report: Report; days: number }) {
   );
 }
 
-export function UsageView({ notify }: { notify: (s: string) => void }) {
+export function UsageView({
+  notify,
+  clis,
+}: {
+  notify: (s: string) => void;
+  clis: string[];
+}) {
   const [days, range] = useState(30),
-    [report, load] = useState<Report & { days: number }>();
+    [report, load] = useState<Report & { days: number; checks: Checks }>(),
+    [checks, check] = useState<Checks>(() =>
+      Object.fromEntries(clis.map((id) => [id, "waiting"])),
+    );
+  useEffect(() => {
+    for (const provider of clis) {
+      const end = (result: "done" | Error) =>
+        check((all) => ({ ...all, [provider]: result }));
+      request("limits", { provider }).then(() => end("done"), end);
+    }
+  }, []);
   useEffect(() => {
     let live = true;
     request<Report>("usage", { days })
-      .then((r) => live && load({ ...r, days }))
+      .then((r) => live && load({ ...r, days, checks }))
       .catch((e) => notify(e.message));
     return () => {
       live = false;
     };
-  }, [days]);
+  }, [days, checks]);
   if (!report) return <div className="scroll" />;
   const sum = total(report.rows),
     groups = new Map<string, UsageRow[]>();
@@ -189,6 +206,16 @@ export function UsageView({ notify }: { notify: (s: string) => void }) {
   const models = [...groups.values()]
     .map((rows) => ({ ...rows[0], ...total(rows) }) as UsageRow & Totals)
     .sort((a, b) => tokens(b) - tokens(a));
+  const place = (id: string) => order.indexOf(id),
+    limits = report.limits
+      .slice()
+      .sort((a, b) => place(a.provider) - place(b.provider)),
+    waiting = order.filter((id) => report.checks[id] === "waiting"),
+    notes = Object.values(report.checks).flatMap((x) =>
+      x instanceof Error ? x.message : [],
+    );
+  if (waiting.length)
+    notes.unshift(`Checking ${waiting.map(label).join(", ")}…`);
   const tile = (name: string, value: string, note?: string | false | null) => (
     <div>
       <small>{name}</small>
@@ -277,47 +304,49 @@ export function UsageView({ notify }: { notify: (s: string) => void }) {
             </section>
           </>
         )}
-        {!!report.limits.length && (
+        {!!(limits.length + notes.length) && (
           <section>
             <h2>Plan limits</h2>
-            {report.limits.map((l) => (
+            {limits.map((l) => (
               <div className="limit" key={l.provider + l.kind}>
                 <span>
-                  {label(l.provider)} ·{" "}
-                  {kinds[l.kind] || l.kind.replaceAll("_", " ")}
+                  {label(l.provider)} · {l.kind}
                 </span>
                 <div className="bar" aria-hidden="true">
-                  <i
-                    className={
-                      l.status === "allowed" ? "c-" + l.provider : "c-warning"
-                    }
-                    style={{ width: Math.min(1, l.used || 0) * 100 + "%" }}
-                  />
+                  {!!l.used && (
+                    <i
+                      className={
+                        l.status === "allowed" ? "c-" + l.provider : "c-warning"
+                      }
+                      style={{ width: Math.min(1, l.used) * 100 + "%" }}
+                    />
+                  )}
                 </div>
                 <small>
                   {[
                     l.used != null && percent(l.used) + " used",
                     (l.status !== "allowed" || l.used == null) &&
                       (states[l.status] || l.status),
-                    l.resets &&
-                      "resets " +
-                        new Date(l.resets * 1000).toLocaleString([], {
-                          weekday: "short",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        }),
+                    l.resets && "resets " + moment(l.resets * 1000),
                   ]
                     .filter(Boolean)
                     .join(" · ")}
                 </small>
               </div>
             ))}
+            <div role="status">
+              {notes.map((x) => (
+                <p className="muted" key={x}>
+                  {x}
+                </p>
+              ))}
+            </div>
           </section>
         )}
         <p className="muted">
           Counts come from each provider's own reports. Input includes cached
-          tokens. A dash means the provider reported nothing. Only counts and
-          times are stored, on this PC.
+          tokens. A dash means the provider reported nothing. Only counts,
+          limits and times are stored, on this PC.
         </p>
       </div>
     </div>

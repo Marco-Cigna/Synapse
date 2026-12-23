@@ -13,7 +13,7 @@ from unittest.mock import ANY, Mock, patch
 import agents, inference, profiles, worker, workflow
 from cli_sessions import Sessions
 from cli_transport import CliProcess
-from test_cli import FAKE
+from test_cli import FAKE, NOTICE
 from test_context import Model, Server
 
 BROKEN = "import sys; sys.stdin.readline(); sys.exit(3)"
@@ -149,6 +149,17 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(kinds.count("error"), 1)
                 self.assertNotIn("text", kinds)
                 self.assert_only(name)
+
+    def test_used_up_quota_is_an_error_and_not_a_reply(self):
+        reply = '{"text":"response"}'
+        self.assertIn(reply, FAKE)
+        self.script = FAKE.replace(reply, '{"text":%s}' % json.dumps(NOTICE))
+        events = self.send("antigravity")
+        kind, data = events[-1]
+        self.assertEqual(kind, "error")
+        self.assertIn("Resets in 12h3m4s.", data["message"])
+        self.assertNotIn("text", [kind for kind, _ in events])
+        self.assert_only("antigravity")
 
     def test_compacting_stays_local(self):
         turns = [

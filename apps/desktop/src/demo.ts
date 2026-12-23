@@ -220,22 +220,20 @@ function usage(days: number): Report {
   return {
     today: new Date(+start).toISOString().slice(0, 10),
     rows,
-    limits: [
-      {
-        provider: "claude",
-        kind: "five_hour",
-        status: "allowed",
-        used: 0.34,
-        resets: Math.round(Date.now() / 1000) + 7800,
-      },
-      {
-        provider: "claude",
-        kind: "seven_day",
-        status: "allowed_warning",
-        used: 0.82,
-        resets: Math.round(Date.now() / 1000) + 190000,
-      },
-    ],
+    limits: (
+      [
+        ["codex", "Weekly limit", 0.46, 310000],
+        ["claude", "5-hour limit", 0.34, 7800],
+        ["claude", "Weekly limit", 0.82, 190000],
+        ["antigravity", "Gemini weekly limit", 0.12, 420000],
+      ] as const
+    ).map(([provider, kind, used, left]) => ({
+      provider,
+      kind,
+      status: used < 0.8 ? "allowed" : "allowed_warning",
+      used,
+      resets: Math.round(Date.now() / 1000) + left,
+    })),
   };
 }
 
@@ -321,7 +319,7 @@ export async function respond(
       context: { ...context, used: context.used + estimate(text) },
     };
   }
-  if (["save", "status", "unload", "cancel", "prepare"].includes(op))
+  if (["save", "status", "unload", "cancel", "prepare", "limits"].includes(op))
     return { loaded: "" };
   throw Error("Available in the Windows app only.");
 }
