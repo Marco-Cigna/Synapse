@@ -75,6 +75,15 @@ const Rich = memo(function Rich({ text }: { text: string }) {
     </div>
   );
 });
+type Drawn = { current: number };
+/** The reply while it is written. Notes the time once its first text has been drawn. */
+function Live({ text, drawn }: { text: string; drawn: Drawn }) {
+  const begun = !!text.trim();
+  useEffect(() => {
+    if (begun) setTimeout(() => (drawn.current ||= performance.now()));
+  }, [begun]);
+  return <div className="rich">{text}</div>;
+}
 type ChatProps = {
   thread: Thread;
   cfg: Settings;
@@ -86,6 +95,7 @@ type ChatProps = {
   send: (s: string, share?: boolean) => void;
   prepare: (share: boolean) => void;
   loading: boolean;
+  drawn: Drawn;
   compacting: boolean;
   phase: string;
   busy: boolean;
@@ -284,7 +294,7 @@ export function Chat(p: ChatProps) {
                         )}
                         {m.content &&
                           (active ? (
-                            <div className="rich">{m.content}</div>
+                            <Live text={m.content} drawn={p.drawn} />
                           ) : (
                             <Rich text={m.content} />
                           ))}

@@ -83,6 +83,7 @@ export type Message = {
     firstEventMs?: number;
     firstTextMs?: number;
     receivedMs?: number;
+    shownMs?: number;
   };
   rev?: number;
   file?: string;

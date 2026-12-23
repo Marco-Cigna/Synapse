@@ -22,10 +22,10 @@ test("CLI timings preserve zero and omit milestones a stopped turn never reached
     { name: "CLI launched", elapsed: "1,200 ms" },
   ]);
   assert.deepEqual(
-    cliTimings({ firstEventMs: 70, firstTextMs: 500, receivedMs: 508 }).map(
+    cliTimings({ shownMs: 516, firstTextMs: 500, receivedMs: 508 }).map(
       ({ elapsed }) => elapsed,
     ),
-    ["70 ms", "500 ms", "508 ms"],
+    ["500 ms", "508 ms", "516 ms"],
   );
   assert.deepEqual(
     cliTimings({ firstTextMs: 900, sentMs: 1, preparedMs: 0 }).map(

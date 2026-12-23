@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { flushSync } from "react-dom";
 import {
   Bot,
   Box,
@@ -144,7 +145,8 @@ function Desktop({ data }: { data: Init }) {
     [partial, stream] = useState("");
   const lock = useRef(false),
     saves = useRef<Promise<unknown>>(Promise.resolve()),
-    committed = useRef<Workspace | null>(null);
+    committed = useRef<Workspace | null>(null),
+    drawn = useRef(0);
   const thread = ws.threads.find((t) => t.id === ws.current)!,
     project = ws.projects.find((p) => p.id === thread.project)!;
   const list = useMemo(() => {
@@ -462,7 +464,9 @@ function Desktop({ data }: { data: Init }) {
     go("Conversation");
     reason(false);
     run({ thread: tid, provider: id, phase: "Starting…" });
-    const started = performance.now();
+    const started = performance.now(),
+      since = (time: number) => Math.round(time - started);
+    drawn.current = 0;
     let receivedMs: number | undefined;
     let answer = "",
       sized = false,
@@ -500,12 +504,12 @@ function Desktop({ data }: { data: Init }) {
           }
           if (e.kind === "text") {
             if (external && receivedMs == null && e.data.text.trim())
-              receivedMs = Math.round(performance.now() - started);
+              receivedMs = since(performance.now());
             answer += e.data.text;
             if (!frame)
               frame = requestAnimationFrame(() => {
                 frame = 0;
-                stream(answer);
+                flushSync(() => stream(answer));
               });
           }
         },
@@ -522,7 +526,11 @@ function Desktop({ data }: { data: Init }) {
         content: answer,
         seconds: result.seconds,
         first: result.first,
-        cliTiming: result.cliTiming && { ...result.cliTiming, receivedMs },
+        cliTiming: result.cliTiming && {
+          ...result.cliTiming,
+          receivedMs,
+          shownMs: drawn.current ? since(drawn.current) : undefined,
+        },
         usage: result.usage,
         context: external ? result.context : undefined,
         truncated: result.truncated,
@@ -861,6 +869,7 @@ function Desktop({ data }: { data: Init }) {
             send={submit}
             prepare={prepare}
             loading={replying}
+            drawn={drawn}
             compacting={here && !replying}
             phase={partial ? "Generating…" : active?.phase || ""}
             busy={busy}

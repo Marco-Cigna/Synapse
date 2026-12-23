@@ -148,6 +148,7 @@ export function cliTimings(t: NonNullable<Message["cliTiming"]>) {
     ["First CLI event", t.firstEventMs],
     ["First reply text", t.firstTextMs],
     ["Text received by desktop", t.receivedMs],
+    ["Text on screen", t.shownMs],
   ];
   return rows.flatMap(([name, ms]) =>
     ms == null ? [] : [{ name, elapsed: full(ms) + " ms" }],

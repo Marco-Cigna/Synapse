@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Roadmap](ROADMAP.md) · [Context and usage](CONTEXT.md)
 
-These numbers come from one **reference PC**: Ryzen 9 5900X, RTX 3080 10 GB, 32 GB of memory, Windows 11. Yours will differ. Run [the benchmark](../tools/bench.py) on your own model before changing GPU layers or threads:
+These numbers come from one **reference PC**, a Windows 11 desktop with a 12-core processor, 32 GB of memory and a graphics card with 10 GB. Yours will differ. Run [the benchmark](../tools/bench.py) on your own model before changing GPU layers or threads:
 
 ```powershell
 .venv\Scripts\python tools\bench.py C:\llama.cpp C:\Models\model.gguf --layers 40 --threads 4,8
@@ -38,7 +38,7 @@ Stopping a reply takes effect at the next token and keeps the model loaded. The 
 
 ### Windows build
 
-- Interface size: 95 kB of JavaScript and 5 kB of CSS, both gzip. Sample data is a separate 3 kB file that only the browser preview loads.
+- Interface size: 98 kB of JavaScript and 6 kB of CSS, both gzip. Sample data is a separate 3 kB file that only the browser preview loads.
 - The native release created and then reopened a local workspace. The SQLite file modification time stayed unchanged on restart. A second launch retained one app instance. No tracked children remained after exit.
 - The engine loads LangGraph in the background once the window has opened. This took 1.5 to 2.5 s and added 46 MiB to its memory. A message sent before it finishes waits for the rest.
 - A 12-second idle sample with the local model unloaded averaged 0.033% total CPU across the host, Python and WebView process tree. This short check does not establish the five-minute CPU, memory or write budgets.
@@ -57,10 +57,22 @@ Expand the duration beside a new CLI reply to see how long each step took to rea
 | First CLI event | The engine read the first JSON event after that, which may be setup information |
 | First reply text | The engine received the first non-blank answer text. Codex may deliver a whole message at once |
 | Text received by desktop | The window received that text, before rendering |
+| Text on screen | The window drew that text |
 
 Each reply shows **CLI launched**, **CLI reused** or **CLI prepared while typing**. The time between **Message sent to CLI** and **First reply text** belongs to the CLI and its provider. Engine timings start when the engine begins the CLI request. The desktop timing starts when the window dispatches it. Stopped and failed requests show only the steps they reached. Older messages may have only a total duration.
 
-For an authorised comparison, keep the CLI version, model, reasoning effort, prompt and history setting fixed. Codex reads your settings only with **Keep warm** on, so its reasoning effort can differ between the two modes. Record each run separately. Use a rendering trace to measure when text appears on screen.
+For an authorised comparison, keep the CLI version, model, reasoning effort, prompt and history setting fixed. Codex reads your settings only with **Keep warm** on, so its reasoning effort can differ between the two modes. Record each run separately.
+
+### From the CLI to the screen
+
+A stand-in for a CLI writes 100 words in two seconds. Each word is the time at which it was written, and the window notes when it has drawn the word. The table shows the range of four runs in each place on 23 December 2026, in milliseconds.
+
+| Where | Median | 95 of 100 | Longest |
+|---|---:|---:|---:|
+| Installed app | 5 to 7 | 8 to 20 | 10 to 26 |
+| Microsoft Edge, with the same engine | 6 to 10 | 9 to 33 | 13 to 73 |
+
+**What this shows.** A 60 Hz screen shows a new frame every 17 ms. Synapse drew most words within one frame and 95 of 100 within two. The rest of the wait for a CLI belongs to the steps above. The installer and interface [tests](../apps/desktop/tests) repeat this measurement and print the result.
 
 ### What Keep warm saves
 
