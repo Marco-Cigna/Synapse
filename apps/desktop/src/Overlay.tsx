@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  pick,
   request,
   uid,
   nameOf,
@@ -171,6 +172,7 @@ type FormProps = {
   put: (p: Project) => void;
   make: (t: Pick<Task, "title" | "brief" | "assignee">) => void;
   attach: (s: string) => void;
+  data: () => void;
   review: (r: any) => void;
 };
 export function Form(p: FormProps) {
@@ -259,8 +261,8 @@ export function Form(p: FormProps) {
               title="Choose folder"
               onClick={async () => {
                 try {
-                  const r = await request("pick", { folder: true });
-                  if (r.path) setPath(r.path);
+                  const folder = await pick({ folder: true });
+                  if (folder) setPath(folder);
                 } catch (e) {
                   report((e as Error).message);
                 }
@@ -304,7 +306,12 @@ export function Form(p: FormProps) {
           {err}
         </p>
       )}
-      <div className="end">
+      <div className={kind === "edit" ? "between end" : "end"}>
+        {kind === "edit" && (
+          <button className="soft" onClick={p.data}>
+            Export or delete…
+          </button>
+        )}
         <button
           className="primary"
           disabled={

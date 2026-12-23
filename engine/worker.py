@@ -194,23 +194,9 @@ def request(req, db, send):
     if op == "cancel":
         stop.set()
         return {}
-    if op == "pick":
-        from tkinter import Tk, filedialog
-
-        root = Tk()
-        try:
-            root.withdraw()
-            root.attributes("-topmost", True)
-            path = (
-                filedialog.askdirectory(parent=root)
-                if req.get("folder")
-                else filedialog.askopenfilename(
-                    parent=root, filetypes=[("GGUF", "*.gguf")]
-                )
-            )
-            return {"path": str(Path(path)) if path else ""}
-        finally:
-            root.destroy()
+    if op == "export":
+        store.export(db, req.get("kind"), req.get("key"), req["path"])
+        return {}
     if op == "files":
         return {"text": review.get_files(req["path"], req["files"])}
     if busy:
@@ -219,6 +205,12 @@ def request(req, db, send):
         agents.sessions.clear()
         runtime.stop()
         return {}
+    if op == "delete":
+        agents.sessions.clear()
+        left = store.delete(db, req["order"], req["changed"], req["gone"])
+        return {"warning": left or review.discard(store.reviews(db))}
+    if op == "forget":
+        return {"warning": store.forget(db, req.get("days"))}
     if op in ("generate", "compact"):
         if req.get("rev") != rev:
             raise ValueError("Settings revision changed. Reload Synapse.")

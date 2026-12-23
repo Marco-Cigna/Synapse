@@ -111,6 +111,25 @@ async fn request(app: tauri::AppHandle, message: Value) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?
 }
+/// Asks for a file, a folder or, with a suggested name, where to save a new file.
+#[tauri::command]
+async fn pick(
+    window: tauri::WebviewWindow,
+    folder: bool,
+    save: Option<String>,
+    kinds: Vec<(String, String)>,
+) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_parent(&window);
+    for (name, extension) in &kinds {
+        dialog = dialog.add_filter(name, &[extension]);
+    }
+    let choice = match save {
+        Some(name) => dialog.set_file_name(name).save_file().await,
+        None if folder => dialog.pick_folder().await,
+        None => dialog.pick_file().await,
+    };
+    choice.map(|file| file.path().to_path_buf())
+}
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -120,7 +139,7 @@ fn main() {
             }
         }))
         .manage(Bridge(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![request])
+        .invoke_handler(tauri::generate_handler![request, pick])
         .build(tauri::generate_context!())
         .expect("Synapse startup failed")
         .run(|app, event| {

@@ -12,6 +12,7 @@ A Windows desktop workspace for AI models that run on your own PC. Chat privatel
 - **Context you can see.** Shows how full the model's window is and compacts long conversations into notes, so they can continue.
 - **Token usage.** Counts tokens per reply, conversation, day and model, for local models and CLIs. Shows the plan limits of your CLIs.
 - **Local CLIs.** Enable an installed copy of Codex, Claude Code or Antigravity in Settings. Each CLI runs on your PC and sends prompts to its provider. Once enabled, it receives messages and task briefs directly. Earlier turns are optional.
+- **Your data.** Export or delete conversations, projects and usage records. Updating keeps them, and so does going back.
 - **Tasks and review.** Turns a message into a task, checks a patch in a separate Git worktree, runs your tests and commits an approved change to a new local branch. Nothing is pushed.
 
 Synapse 0.1 runs on Windows and installs from source. See the [roadmap](docs/ROADMAP.md) for progress towards a Windows installer and other upcoming work.
@@ -53,7 +54,7 @@ GPU layers and CPU threads are chosen automatically. To free the memory again, c
 
 ## Your data
 
-Everything is stored in `%LOCALAPPDATA%\app.synapse.workspace\data` as plain text: conversations, settings, token counts, patches and test output. To back it up, close Synapse and copy that folder. There is no telemetry. Synapse only contacts the internet through a CLI you enabled, or when the installer downloads its parts.
+Everything is stored in `%LOCALAPPDATA%\app.synapse.workspace\data` as plain text: conversations, settings, token counts, patches and test output. To back it up, close Synapse and copy that folder. You can [export or delete](docs/DATA.md) a conversation, a project or the usage record in the app. There is no telemetry. Synapse only contacts the internet through a CLI you enabled, or when the installer downloads its parts.
 
 Running a project's tests runs its code with your Windows permissions. Only do that for projects and patches you trust. [SECURITY.md](SECURITY.md) explains the limits.
 

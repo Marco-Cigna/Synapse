@@ -191,7 +191,7 @@ const noise = (n: number) => Math.abs(Math.sin(n * 12.9898) * 43758.5453) % 1;
 function usage(days: number): Report {
   const start = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4),
     rows: UsageRow[] = [];
-  for (let back = days - 1; back >= 0; back--) {
+  for (let back = Math.min(days, kept) - 1; back >= 0; back--) {
     const day = new Date(+start - back * 864e5).toISOString().slice(0, 10),
       quiet = [0, 6].includes(new Date(day).getUTCDay());
     const add = (provider: string, name: string, size: number, n: number) => {
@@ -237,6 +237,7 @@ function usage(days: number): Report {
   };
 }
 
+let kept = Infinity;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let state: Init | undefined,
   previous: Settings | undefined,
@@ -266,6 +267,7 @@ export async function respond(
   if (op === "probe")
     return { ready: false, status: "Open the desktop app to check sign-in" };
   if (op === "cancel") aborted = true;
+  if (op === "forget") kept = arg.days;
   if (op === "generate" || op === "compact") {
     aborted = false;
     const profile = (arg.draft || state.settings).models[arg.provider] || model;
@@ -319,7 +321,18 @@ export async function respond(
       context: { ...context, used: context.used + estimate(text) },
     };
   }
-  if (["save", "status", "unload", "cancel", "prepare", "limits"].includes(op))
+  if (
+    [
+      "save",
+      "delete",
+      "forget",
+      "status",
+      "unload",
+      "cancel",
+      "prepare",
+      "limits",
+    ].includes(op)
+  )
     return { loaded: "" };
   throw Error("Available in the Windows app only.");
 }

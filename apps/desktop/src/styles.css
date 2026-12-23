@@ -162,6 +162,15 @@ button.primary:not(:disabled):hover {
   background: #b6ffd6;
   color: #05100c;
 }
+button.danger {
+  background: var(--red);
+  color: #1c0706;
+  font-weight: 650;
+}
+button.danger:not(:disabled):hover {
+  background: #ffa8a0;
+  color: #1c0706;
+}
 .soft,
 select,
 input:not([type="range"], [type="checkbox"]),
@@ -229,6 +238,9 @@ select {
 .end {
   justify-content: flex-end;
   margin-top: 20px;
+}
+.end.between {
+  justify-content: space-between;
 }
 .mint,
 .s-Done,
@@ -352,7 +364,8 @@ kbd {
   font-size: 11px;
 }
 .cap button,
-.project button.icon {
+.project button.icon,
+.chatrow button.icon {
   width: 30px;
   justify-content: center;
   color: var(--meta);
@@ -375,6 +388,10 @@ kbd {
   margin: 0 0 12px 10px;
   padding-left: 9px;
   border-left: 1px solid var(--edge);
+}
+.chatrow {
+  display: flex;
+  align-items: center;
 }
 .tree button {
   position: relative;

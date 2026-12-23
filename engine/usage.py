@@ -18,6 +18,8 @@ TABLES = (
     PRIMARY KEY(provider, kind))""",
 )
 COUNTS = ("input", "cached", "output", "reasoning", "cost")
+FIELDS = ("time", "provider", "model", "cloud", "kind", "status")
+FIELDS += (*COUNTS, "seconds", "conversation")
 TOTALS = "count(*) requests," + ",".join(f"sum({k}) {k}" for k in COUNTS)
 
 
@@ -85,3 +87,17 @@ def report(db, days, thread="", clis=()):
             if x["provider"] in clis
         ],
     }
+
+
+def export(db):
+    """Every record with its UTC time, oldest first."""
+    found = rows(
+        db,
+        """SELECT strftime('%Y-%m-%dT%H:%M:%SZ',at,'unixepoch') time,*,
+        thread conversation FROM usage ORDER BY at,id""",
+    )
+    for row in found:
+        # A spreadsheet would run a model name that starts like a formula.
+        if row["model"].startswith(("=", "+", "-", "@")):
+            row["model"] = "'" + row["model"]
+    return [{key: row[key] for key in FIELDS} for row in found]

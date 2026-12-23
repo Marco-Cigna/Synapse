@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, RotateCcw, FolderOpen, Plus, Shield } from "lucide-react";
 import {
+  pick,
   request,
   uid,
   nameOf,
@@ -186,8 +187,8 @@ export function SettingsView({
                     title="Locate GGUF"
                     onClick={async () => {
                       try {
-                        const r = await request("pick", { folder: false });
-                        if (r.path) edit("path", r.path);
+                        const file = await pick({ kinds: [["GGUF", "gguf"]] });
+                        if (file) edit("path", file);
                       } catch (e) {
                         notify((e as Error).message);
                       }

@@ -55,12 +55,13 @@ npm ci
 npm run check
 npm run build
 npm test
+npm run test:ui
 rustfmt --check --edition 2021 src-tauri/src/main.rs
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 cd ..\..
 ```
 
-The tests need no model, graphics card or account. They never contact a provider. If you changed a schema, review and commit the regenerated files. The [Windows workflow](.github/workflows/checks.yml) checks that they match the code.
+The tests need no model, graphics card or account. They never contact a provider. `npm run test:ui` opens the built interface in a hidden Microsoft Edge window, with the real engine and temporary data. If you changed a schema, review and commit the regenerated files. The [Windows workflow](.github/workflows/checks.yml) checks that they match the code.
 
 To run the desktop window from the source tree, build the interface and start a debug build:
 

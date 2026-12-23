@@ -10,6 +10,29 @@ Everything Synapse stores is in one folder on your PC, `%LOCALAPPDATA%\app.synap
 | `synapse.previous.sqlite` | The same, from before the last update that changed the database |
 | `worktrees` | For each patch review: the patch, its test output and a copy of the project |
 
+## Export
+
+Open **Export or delete** from the menu beside a conversation, from **Project details** or with Ctrl+K. **Usage** has its own buttons at the end of the page.
+
+| Format | Contents |
+|---|---|
+| Markdown | The messages, with who wrote them and when |
+| JSON | Everything stored about the conversation or project, including notes, tasks, reviews and folder paths |
+| CSV, for usage | One row per request: time in UTC, provider, model, status, token counts, cost and duration |
+
+Exports are plain files, so look through them before you share them. A JSON export has `"format": "synapse.export"` and a `version`, then `projects`, `threads` and `tasks`, or `usage`.
+
+## Delete
+
+Deleting a conversation removes its messages, notes, tasks and patch reviews. Deleting a project does this for everything in it. Usage records are deleted by age or all at once. None of it can be undone.
+
+Synapse then rewrites the database, so no earlier wording stays in the file, and does the same with `synapse.previous.sqlite`. It does not touch:
+
+- token totals, which no longer show the conversation they came from
+- your project folder and the branches a review created
+- files you exported or backed up, and anything a CLI provider keeps
+- traces that any deleted file leaves in the free space of a drive
+
 ## Update or go back
 
 An update keeps your data, and so does going back to an earlier version.

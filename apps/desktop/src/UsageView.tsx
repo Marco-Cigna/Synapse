@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { providerNames, request } from "./state";
+import { Download, Trash2 } from "lucide-react";
+import { pick, providerNames, request } from "./state";
+import { UsageDialog } from "./DataView";
 import {
   ceiling,
   daily,
@@ -171,10 +173,14 @@ function Chart({ report, days }: { report: Report; days: number }) {
 export function UsageView({
   notify,
   clis,
+  busy,
 }: {
   notify: (s: string) => void;
   clis: string[];
+  busy: boolean;
 }) {
+  const [asking, ask] = useState(false),
+    [version, refresh] = useState(0);
   const [days, range] = useState(30),
     [report, load] = useState<Report & { days: number; checks: Checks }>(),
     [checks, check] = useState<Checks>(() =>
@@ -195,7 +201,20 @@ export function UsageView({
     return () => {
       live = false;
     };
-  }, [days, checks]);
+  }, [days, checks, version]);
+  async function save(format: "csv" | "json") {
+    try {
+      const path = await pick({
+        save: `Synapse usage ${report!.today}.${format}`,
+        kinds: [[format.toUpperCase(), format]],
+      });
+      if (!path) return;
+      await request("export", { kind: "usage", path });
+      notify("Exported to " + path);
+    } catch (e) {
+      notify((e as Error).message);
+    }
+  }
   if (!report) return <div className="scroll" />;
   const sum = total(report.rows),
     groups = new Map<string, UsageRow[]>();
@@ -348,7 +367,32 @@ export function UsageView({
           tokens. A dash means the provider reported nothing. Only counts,
           limits and times are stored, on this PC.
         </p>
+        <div className="line actions">
+          <button className="soft" onClick={() => save("csv")}>
+            <Download />
+            Export CSV
+          </button>
+          <button className="soft" onClick={() => save("json")}>
+            <Download />
+            Export JSON
+          </button>
+          <button className="red" onClick={() => ask(true)}>
+            <Trash2 />
+            Delete records…
+          </button>
+        </div>
       </div>
+      {asking && (
+        <UsageDialog
+          busy={busy}
+          close={() => ask(false)}
+          done={(warning) => {
+            ask(false);
+            refresh(version + 1);
+            notify(warning || "Usage records deleted");
+          }}
+        />
+      )}
     </div>
   );
 }

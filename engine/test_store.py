@@ -1,5 +1,6 @@
-"""Database versions, on temporary copies of a 0.1 database."""
+"""Database versions, deleting and exporting, on temporary copies of a 0.1 database."""
 
+import csv
 import json
 import os
 import sqlite3
@@ -9,14 +10,15 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
-import profiles, store, usage, worker
+import profiles, review, store, usage, worker
 
 ENGINE = Path(__file__).resolve().parent
 RELEASE = (ENGINE / "test_release_0_1.sql").read_text("utf8")
+NONE = {kind: [] for kind in store.COLLECTIONS}
 
 
 class StoreTests(unittest.TestCase):
@@ -27,6 +29,7 @@ class StoreTests(unittest.TestCase):
         )
         with closing(sqlite3.connect(self.root / store.NAME)) as db:
             db.executescript(RELEASE)
+        self.enterContext(patch.object(review, "DATA", self.root))
 
     def open(self):
         db = store.initdb(self.root)
@@ -39,6 +42,11 @@ class StoreTests(unittest.TestCase):
 
     def ask(self, op, db, **req):
         return worker.request({"op": op, **req}, db, None)
+
+    def text(self):
+        """Everything in the data folder, as anyone reading the disk would see it."""
+        files = [p for p in self.root.rglob("*") if p.is_file()]
+        return b"".join(p.read_bytes() for p in files)
 
 
 class VersionTests(StoreTests):
@@ -142,6 +150,216 @@ class VersionTests(StoreTests):
         saved = profiles.payload(settings)
         self.assertEqual(saved.count("keepWarm"), 1)
         self.assertEqual(profiles.stored(saved), settings)
+
+
+class DeleteTests(StoreTests):
+    def order(self, db, **gone):
+        """What the window sends once some records are gone from its lists."""
+        gone = {**NONE, **gone}
+        now = store.workspace(db)
+        order = {k: [x["id"] for x in now[k] if x["id"] not in gone[k]] for k in NONE}
+        order.update(current=order["threads"][0], paused=False)
+        return {"order": order, "changed": NONE, "gone": gone}
+
+    def test_nothing_of_a_deleted_conversation_stays_on_disk(self):
+        # 0.1 only marked the pages of an earlier wording as free, with the text in them.
+        earlier, now = "An earlier reply. " * 600, "Two minutes."
+        with closing(sqlite3.connect(self.root / store.NAME)) as raw:
+            for change in ((now, earlier), (earlier, now)):
+                with raw:
+                    raw.execute("UPDATE items SET payload=replace(payload,?,?)", change)
+        db = self.open()
+        for text in (b"An earlier reply", b"How long should", b"List three teas"):
+            self.assertIn(text, self.text())
+        gone = self.order(db, threads=["t1"], tasks=["KIT-1-0000"])
+        self.assertEqual(self.ask("delete", db, **gone), {"warning": None})
+        for text in (b"earlier reply", b"How long", b"Two minutes", b"three teas"):
+            self.assertNotIn(text, self.text())
+        self.assertIn(b"What should I pack?", self.text())
+        self.assertEqual(self.ask("usage", db, thread="t1")["requests"], 0)
+        self.assertEqual(self.ask("usage", db, thread="")["today"][:2], "20")
+        rows = db.execute("SELECT thread,input,output FROM usage").fetchall()
+        self.assertEqual(rows, [("", 52, 8)])
+        # The copy from before the update opens too, without the conversation.
+        os.replace(self.root / store.PREVIOUS, self.root / "old.sqlite")
+        with closing(sqlite3.connect(self.root / "old.sqlite")) as old:
+            left = store.workspace(old)
+        self.assertEqual([t["id"] for t in left["threads"]], ["t2"])
+        self.assertEqual((left["current"], left["tasks"]), ("t2", []))
+
+    def test_a_project_goes_with_its_conversations_and_tasks(self):
+        db = self.open()
+        gone = {"projects": ["p1"], "threads": ["t1"], "tasks": ["KIT-1-0000"]}
+        self.ask("delete", db, **self.order(db, **gone))
+        left = store.workspace(db)
+        self.assertEqual([p["name"] for p in left["projects"]], ["Travel"])
+        self.assertNotIn(b"Kitchen", self.text())
+
+    def test_the_last_conversation_can_be_replaced(self):
+        db = self.open()
+        fresh = {"id": "t3", "project": "p2", "title": "New", "messages": []}
+        req = self.order(db, threads=["t1"], tasks=["KIT-1-0000"])
+        req["gone"]["threads"] = ["t1", "t2"]
+        req["order"].update(threads=["t3"], current="t3")
+        self.ask("delete", db, **{**req, "changed": {**NONE, "threads": [fresh]}})
+        self.assertEqual(store.workspace(db)["threads"], [fresh])
+        # Nothing is left in the copy, so there is no reason to keep it.
+        self.assertFalse((self.root / store.PREVIOUS).exists())
+
+    def test_a_refused_delete_changes_nothing(self):
+        db = self.open()
+        req = self.order(db, threads=["t1"], tasks=["KIT-1-0000"])
+        req["order"]["threads"].append("t1")
+        with self.assertRaisesRegex(ValueError, "still in use"):
+            self.ask("delete", db, **req)
+        with patch.object(worker, "running", Mock(is_alive=lambda: True)):
+            for op in ("delete", "forget"):
+                with self.assertRaisesRegex(ValueError, "Finish the active run"):
+                    self.ask(op, db, **self.order(db, threads=["t1"]))
+        self.assertEqual(len(store.workspace(db)["threads"]), 2)
+
+    def test_a_copy_that_cannot_be_edited_is_removed(self):
+        for content in (b"not a database", b""):
+            db = self.open()
+            (self.root / store.PREVIOUS).write_bytes(content)
+            self.ask("delete", db, **self.order(db, tasks=["KIT-1-0000"]))
+            self.assertFalse((self.root / store.PREVIOUS).exists())
+
+    def test_reviews_go_with_their_task_and_branches_stay(self):
+        project = self.root / "project"
+        project.mkdir()
+        review.git(project, "init", "-q")
+        for key, value in (("name", "Tester"), ("email", "tester@example.invalid")):
+            review.git(project, "config", "user." + key, value)
+        (project / "a.txt").write_bytes(b"one\n")
+        review.git(project, "add", ".")
+        review.git(project, "commit", "-qm", "fixture")
+        patch_of = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+{}\n".format
+        kept, gone, lost = (
+            review.preview(str(project), patch_of(word))
+            for word in ("kept", "secretly", "misplaced")
+        )
+        review.git(project, "branch", "synapse/made")
+        db = self.open()
+        tasks = [
+            {"id": "A", "thread": "t2", "review": kept},
+            {"id": "B", "thread": "t1", "review": gone},
+            {"id": "C", "thread": "t1", "review": lost},
+        ]
+        order = self.order(db, tasks=["KIT-1-0000"])["order"]
+        order["tasks"] = ["A", "B", "C"]
+        self.ask("save", db, order=order, changed={**NONE, "tasks": tasks})
+        # One project folder is no longer where the review was made.
+        record = self.root / "worktrees" / f"{lost['id']}.json"
+        record.write_text(json.dumps({**lost, "path": str(self.root / "moved")}))
+        stray = self.root / "worktrees" / "notes.json"
+        stray.write_text("{}")
+        self.ask("delete", db, **self.order(db, threads=["t1"], tasks=["B", "C"]))
+        left = {p.name for p in (self.root / "worktrees").iterdir()}
+        self.assertEqual(left, {kept["id"], f"{kept['id']}.json", "notes.json"})
+        self.assertNotIn(b"secretly", self.text())
+        self.assertNotIn(b"misplaced", self.text())
+        self.assertIn("synapse/made", review.git(project, "branch"))
+
+    def test_a_review_folder_in_use_is_reported(self):
+        db = self.open()
+        folder = self.root / "worktrees" / ("a" * 32)
+        folder.mkdir(parents=True)
+        folder.with_suffix(".json").write_text(json.dumps({"path": str(self.root)}))
+        with (folder / "open.txt").open("w"):
+            result = self.ask("delete", db, **self.order(db, tasks=["KIT-1-0000"]))
+        self.assertIn("another program", result["warning"])
+        result = self.ask("delete", db, **self.order(db, threads=["t1"]))
+        self.assertEqual(result, {"warning": None})
+        self.assertFalse(folder.exists())
+
+    def test_usage_is_deleted_by_age_or_completely(self):
+        db = self.open()
+        row = dict(provider="local", model="Test", cloud=False, kind="generate")
+        usage.record(self.root, {}, thread="t1", status="done", seconds=1, **row)
+        usage.renew(self.root, "codex", [("Weekly limit", "allowed", 0.1, None)])
+        count = lambda: [
+            db.execute("SELECT count(*) FROM " + t).fetchone()[0]
+            for t in ("usage", "limits")
+        ]
+        self.assertEqual(count(), [2, 1])
+        for days in (None, -1, "0", True):
+            with self.assertRaises(ValueError):
+                self.ask("forget", db, days=days)
+        self.ask("forget", db, days=30)
+        self.assertEqual(count(), [1, 1])
+        with closing(sqlite3.connect(self.root / store.PREVIOUS)) as copy:
+            self.assertFalse(copy.execute("SELECT 1 FROM usage").fetchone())
+        self.ask("forget", db, days=0)
+        self.assertEqual(count(), [0, 0])
+        self.assertEqual(len(store.workspace(db)["threads"]), 2)
+
+    def test_too_little_disk_space_is_reported_after_the_rows_are_gone(self):
+        db = self.open()
+        full = Mock(wraps=db)
+        full.execute.side_effect = lambda sql, *args: (
+            db.execute(sql, *args) if sql != "VACUUM" else db.execute("no space")
+        )
+        self.assertIn("disk space", store.compact(full))
+
+
+class ExportTests(StoreTests):
+    def save(self, name, kind, key=None):
+        path = self.root / name
+        self.ask("export", self.open(), kind=kind, key=key, path=str(path))
+        return path.read_text("utf8")
+
+    def test_a_conversation_as_markdown(self):
+        lines = self.save("Tea.md", "threads", "t1").split("\n\n")
+        self.assertEqual(
+            lines[:3], ["# Tea notes", "## You", "How long should green tea steep?"]
+        )
+        self.assertRegex(lines[3], r"^## Local model · 2025-12-22 \d\d:\d\d$")
+        self.assertEqual(lines[4], "Two minutes.\n")
+
+    def test_a_project_as_markdown(self):
+        text = self.save("Kitchen.md", "projects", "p1")
+        self.assertTrue(text.startswith("# Kitchen\n\n## Tea notes\n\n### You\n\n"))
+        self.assertNotIn("Packing", text)
+
+    def test_json_holds_everything_that_is_stored(self):
+        data = json.loads(self.save("Kitchen.json", "projects", "p1"))
+        self.assertEqual((data["format"], data["version"]), ("synapse.export", 1))
+        whole = store.workspace(self.open())
+        self.assertEqual(data["threads"], [whole["threads"][1]])
+        self.assertEqual(data["tasks"], whole["tasks"])
+        self.assertEqual(data["projects"], [whole["projects"][0]])
+
+    def test_usage_as_a_table(self):
+        row = dict(provider="codex", model="=2+2", cloud=True, kind="generate")
+        self.open()
+        usage.record(self.root, {}, thread="", status="done", seconds=1, **row)
+        text = self.save("usage.csv", "usage")
+        self.assertTrue(text.startswith("\ufefftime,provider,model"))
+        rows = list(csv.DictReader(text[1:].splitlines()))
+        self.assertEqual(rows[0]["time"], "2025-12-22T10:40:00Z")
+        self.assertEqual((rows[0]["input"], rows[0]["cost"]), ("52", ""))
+        self.assertEqual(rows[1]["model"], "'=2+2")
+        self.assertEqual(len(json.loads(self.save("u.json", "usage"))["usage"]), 2)
+
+    def test_only_a_complete_file_replaces_an_old_one(self):
+        target = self.root / "Tea.md"
+        target.write_text("old")
+        with target.open(), self.assertRaisesRegex(ValueError, "Close Tea.md"):
+            self.save("Tea.md", "threads", "t1")
+        self.assertEqual(target.read_text(), "old")
+        self.assertFalse(list(self.root.glob("*.part")))
+        for name, kind, key in (
+            ("Tea.exe", "threads", "t1"),
+            ("Tea.csv", "threads", "t1"),
+            ("usage.md", "usage", None),
+            ("Tea.md", "threads", "missing"),
+            ("none/Tea.md", "threads", "t1"),
+        ):
+            with self.subTest(name=name, kind=kind), self.assertRaises(ValueError):
+                self.save(name, kind, key)
+        with self.assertRaises(ValueError):
+            self.ask("export", self.open(), kind="threads", key="t1", path="Tea.md")
 
 
 if __name__ == "__main__":

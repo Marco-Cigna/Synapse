@@ -1,7 +1,7 @@
 """Detached patch previews. Only an explicit apply creates a new local branch."""
 
 from pathlib import Path
-import sys, time, json, re, subprocess, uuid
+import os, shutil, stat, sys, time, json, re, subprocess, uuid
 from profiles import DATA
 from inference import cleanenv
 
@@ -186,3 +186,32 @@ def change(wid, action, suite=""):
         raise ValueError("Unknown operation")
     meta.write_text(json.dumps(rec), encoding="utf8")
     return rec
+
+
+def discard(kept):
+    """Remove the patch, test output and worktree of every review no task uses.
+
+    Branches that were already created stay in the project."""
+
+    def writable(remove, path, _):
+        os.chmod(path, stat.S_IWRITE)
+        remove(path)
+
+    left = False
+    for meta in (DATA / "worktrees").glob("*.json"):
+        if meta.stem in kept or not re.fullmatch("[a-f0-9]{32}", meta.stem):
+            continue
+        folder = meta.with_suffix("")
+        try:
+            source = json.loads(meta.read_text(encoding="utf8"))["path"]
+            git(source, "worktree", "remove", "--force", str(folder))
+        except (OSError, ValueError, LookupError, subprocess.SubprocessError):
+            pass  # The project may have moved. The copy is still removed below.
+        try:
+            if folder.exists():
+                shutil.rmtree(folder, onexc=writable)
+            meta.unlink()
+        except OSError:
+            left = True
+    if left:
+        return "Deleted, except for a review folder that another program is using."

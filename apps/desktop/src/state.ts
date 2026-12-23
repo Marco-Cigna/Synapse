@@ -173,6 +173,66 @@ export function fresh(name = "My workspace", path = ""): Workspace {
     paused: false,
   };
 }
+export type Gone = Record<"threads" | "projects" | "tasks", string[]>;
+/** The workspace after deleting a conversation or a project, and everything that goes
+ * with it. There is always a project, and the one in use keeps a conversation. */
+export function without(
+  w: Workspace,
+  kind: "threads" | "projects",
+  id: string,
+) {
+  const place = kind === "threads" ? "id" : "project",
+    going = w.threads.filter((t) => t[place] === id),
+    ids = new Set(going.map((t) => t.id)),
+    gone: Gone = {
+      projects: kind === "projects" ? [id] : [],
+      threads: [...ids],
+      tasks: w.tasks.filter((t) => ids.has(t.thread)).map((t) => t.id),
+    },
+    projects = w.projects.filter((p) => p.id !== id);
+  if (!projects.length)
+    return { gone, workspace: { ...fresh(), paused: w.paused } };
+  const threads = w.threads.filter((t) => !ids.has(t.id)),
+    home = kind === "threads" ? going[0].project : projects[0].id;
+  if (!threads.some((t) => t.project === home))
+    threads.unshift({
+      id: uid(),
+      project: home,
+      title: "New conversation",
+      messages: [],
+    });
+  const workspace: Workspace = {
+    ...w,
+    projects,
+    threads,
+    tasks: w.tasks
+      .filter((t) => !ids.has(t.thread))
+      .map((t) =>
+        t.origin && ids.has(t.origin) ? { ...t, origin: undefined } : t,
+      ),
+    current: ids.has(w.current)
+      ? threads.find((t) => t.project === home)!.id
+      : w.current,
+  };
+  return { gone, workspace };
+}
+/** A file name that Windows accepts, made from a title. */
+export const fileName = (title: string) =>
+  title
+    .replace(/[<>:"/\\|?*\p{Cc}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, 60)
+    .replace(/^[ .]+|[ .]+$/g, "") || "Synapse";
+const windowsOnly = "Available in the Windows app only.";
+/** Shows a Windows file dialog. Nothing comes back when it is closed. */
+export async function pick(options: {
+  folder?: boolean;
+  save?: string;
+  kinds?: [name: string, extension: string][];
+}): Promise<string | null> {
+  if (!native) throw Error(windowsOnly);
+  return invoke("pick", { folder: false, kinds: [], ...options });
+}
 const pending = new Map<
   string,
   {

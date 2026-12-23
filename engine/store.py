@@ -1,9 +1,13 @@
-"""The database: its versions, its backup and what the window saves."""
+"""The database: its versions and backup, saving, deleting and exporting."""
 
+import csv
+import io
 import json
 import os
 import sqlite3
+import tempfile
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 import usage
@@ -113,11 +117,13 @@ def workspace(db):
     return obj
 
 
-def sync(db, order, changed):
+def sync(db, order, changed, gone=None):
     # Manifest and changed objects are one atomic transaction. An interrupted
     # save can never point the active conversation at an incomplete record.
     if order["current"] not in order["threads"]:
         raise ValueError("Unknown active conversation")
+    if gone and any(set(gone[kind]) & set(order[kind]) for kind in COLLECTIONS):
+        raise ValueError("A deleted record is still in use")
     with db:
         for kind in COLLECTIONS:
             rows = changed[kind]
@@ -131,14 +137,161 @@ def sync(db, order, changed):
                         for row in rows
                     ),
                 )
+            if gone:
+                db.executemany(
+                    "DELETE FROM items WHERE kind=? AND id=?",
+                    ((kind, key) for key in gone[kind]),
+                )
             ids = {
                 key
                 for (key,) in db.execute("SELECT id FROM items WHERE kind=?", (kind,))
             }
             if set(order[kind]) - ids:
                 raise ValueError("Missing workspace record")
+        if gone:
+            db.executemany(
+                "UPDATE usage SET thread='' WHERE thread=?",
+                ((key,) for key in gone["threads"]),
+            )
         manifest = json.dumps(dict(order, _layout=2), ensure_ascii=False)
         db.execute(
             "UPDATE workspace SET payload=? WHERE id=1 AND payload<>?",
             (manifest, manifest),
         )
+
+
+def delete(db, order, changed, gone):
+    """Remove records and every earlier version of them. Usage totals stay."""
+
+    def prune(copy):
+        kept = json.loads(copy.execute("SELECT payload FROM workspace").fetchone()[0])
+        if kept["_layout"] != 2:
+            raise ValueError("Records are not stored one by one")
+        for kind in COLLECTIONS:
+            kept[kind] = [key for key in kept[kind] if key not in gone[kind]]
+        if kept["current"] not in kept["threads"]:
+            kept["current"] = kept["threads"][0]
+        sync(copy, kept, dict.fromkeys(COLLECTIONS, ()), gone)
+
+    clean(db, prune)
+    sync(db, order, changed, gone)
+    return compact(db)
+
+
+def forget(db, days):
+    """Remove usage records older than some days, or all of them and the plan limits."""
+
+    def prune(target):
+        with target:
+            target.execute(
+                "DELETE FROM usage WHERE ?=0 OR at<unixepoch('now','localtime','start of day',?,'utc')",
+                (days, f"-{days} days"),
+            )
+            if not days:
+                target.execute("DELETE FROM limits")
+
+    if type(days) is not int or not 0 <= days <= 3660:
+        raise ValueError("Choose which usage to delete")
+    clean(db, prune)
+    prune(db)
+    return compact(db)
+
+
+def clean(db, prune):
+    """Delete from the previous copy too. A copy that cannot be edited is removed."""
+    path = previous(db)
+    if not path.exists():
+        return
+    try:
+        with closing(sqlite3.connect(path, timeout=5)) as copy:
+            copy.execute("PRAGMA secure_delete=ON")
+            prune(copy)
+            copy.execute("VACUUM")
+    except (sqlite3.Error, LookupError, ValueError):
+        path.unlink()
+
+
+def compact(db):
+    """Rewrite the file without the free space that older text can still occupy."""
+    try:
+        db.execute("VACUUM")
+    except sqlite3.Error:
+        return (
+            "Deleted. Older text can remain in the database file until something is"
+            " deleted with more free disk space."
+        )
+
+
+def reviews(db):
+    """The patch reviews that tasks still refer to."""
+    rows = db.execute("SELECT payload FROM items WHERE kind='tasks'")
+    found = (json.loads(row).get("review") for (row,) in rows)
+    return {review["id"] for review in found if review}
+
+
+def rows(db, kind, field, value):
+    found = db.execute("SELECT payload FROM items WHERE kind=?", (kind,))
+    items = (json.loads(row) for (row,) in found)
+    return [item for item in items if item.get(field) == value]
+
+
+def clock(seconds):
+    return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M")
+
+
+def transcript(thread, level):
+    yield f"{'#' * level} {thread['title']}"
+    for m in thread["messages"]:
+        who = "You" if m["role"] == "user" else m.get("by") or "Assistant"
+        when = f" · {clock(m['time'] / 1000)}" if m.get("time") else ""
+        yield f"{'#' * (level + 1)} {who}{when}"
+        yield from filter(None, (m["content"].strip(), m.get("status")))
+
+
+def export(db, kind, key, path):
+    """Write one conversation, one project or the usage record to a chosen file."""
+    file = Path(path)
+    form = file.suffix.lower()
+    if not file.is_absolute() or not file.parent.is_dir():
+        raise ValueError("Choose a folder for the export")
+    if form not in ((".csv", ".json") if kind == "usage" else (".md", ".json")):
+        raise ValueError("Unknown export format")
+    if kind == "usage":
+        found = {"usage": usage.export(db)}
+    else:
+        threads = rows(db, "threads", "id" if kind == "threads" else "project", key)
+        found = {
+            "projects": rows(db, "projects", "id", key),
+            "threads": threads,
+            "tasks": [x for t in threads for x in rows(db, "tasks", "thread", t["id"])],
+        }
+        if not found.get(kind):
+            raise ValueError("Nothing to export")
+    if form == ".csv":
+        text = io.StringIO()
+        sheet = csv.DictWriter(text, usage.FIELDS, lineterminator="\n")
+        sheet.writeheader()
+        sheet.writerows(found["usage"])
+        # Excel reads the file as UTF-8 only with this mark.
+        write(file, "\ufeff" + text.getvalue())
+    elif form == ".json":
+        head = {"format": "synapse.export", "version": 1}
+        write(file, json.dumps({**head, **found}, indent=2, ensure_ascii=False) + "\n")
+    else:
+        blocks = [f"# {project['name']}" for project in found["projects"]]
+        for thread in threads:
+            blocks += transcript(thread, 2 if kind == "projects" else 1)
+        write(file, "\n\n".join(blocks) + "\n")
+
+
+def write(file, text):
+    """Replace a file only once the new one is complete."""
+    handle, part = tempfile.mkstemp(dir=file.parent, suffix=".part")
+    try:
+        with open(handle, "w", encoding="utf8", newline="") as out:
+            out.write(text)
+        os.replace(part, file)
+    except PermissionError:
+        raise ValueError(f"Close {file.name} in other programs, then export again")
+    finally:
+        Path(part).unlink(missing_ok=True)

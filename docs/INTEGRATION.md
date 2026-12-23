@@ -96,7 +96,7 @@ Your own agreement with the provider applies, and terms change. Use your own acc
 - Checking a patch creates a detached worktree from the last commit. Uncommitted changes in your checkout are not part of it. Text patches up to 300 KB are accepted, without binaries, symlinks or submodules.
 - You choose the test suite and confirm before it runs: Gradle, Python `unittest` or `npm test`. The reviewed files must be unchanged afterwards. A Python run must find at least one test.
 - Approval belongs to one version of the patch. A second confirmation commits it to a new `synapse/…` branch. Your current branch stays checked out.
-- Worktrees stay in the data folder. Remove one with `git worktree remove` when you no longer need it.
+- A worktree stays in the data folder until you [delete its conversation](DATA.md#delete).
 
 ## Folders on this PC
 
@@ -121,12 +121,17 @@ Each request is one JSON line with an `id` and an `op`. The engine answers with 
 |---|---|
 | `init`, `status` | Workspace, settings, llama.cpp folders, loaded model |
 | `save` | Changed conversations, projects and tasks, in one transaction |
+| `delete` | The same, with the records to remove for good |
+| `forget` | Delete usage records older than a number of `days`, or all of them with 0 |
+| `export` | Write a conversation, a project or the usage record to a chosen `path` |
 | `settings`, `previous` | Save a revision, read the one before |
 | `prepare` | Get a warm CLI ready while its next message is typed. Carries no draft text. |
 | `generate`, `compact`, `cancel`, `unload` | Reply, make room, stop, free memory |
 | `usage` | Token counts for a number of `days` or one `thread` |
 | `limits` | Ask one enabled CLI, the `provider`, for its plan limits |
 | `probe` | CLI sign-in |
-| `pick`, `files`, `preview`, `test`, `apply` | File dialog, source files, patch review |
+| `files`, `preview`, `test`, `apply` | Source files, patch review |
 
 `phase`, `text` and `context` events report progress. `done`, `stopped` and `error` end a request. Those three carry `usage`, `context` and `seconds` for a reply, so a stopped or failed request is still counted.
+
+File dialogs come from the desktop window itself.

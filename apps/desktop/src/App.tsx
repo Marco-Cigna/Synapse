@@ -21,13 +21,17 @@ import {
   X,
 } from "lucide-react";
 import {
+  fileName,
   fresh,
   nameOf,
+  pick,
   providerKind,
   native,
   request,
   uid,
+  without,
   type Context,
+  type Gone,
   type Init,
   type Message,
   type Project,
@@ -39,6 +43,7 @@ import {
 } from "./state";
 import { Agents, Dialog, Form } from "./Overlay";
 import { compactor, ContextDialog } from "./ContextView";
+import { DataDialog } from "./DataView";
 import { SettingsView } from "./SettingsView";
 import { UsageView } from "./UsageView";
 import { Chat, Mark } from "./Chat";
@@ -136,7 +141,8 @@ function Desktop({ data }: { data: Init }) {
     [active, run] = useState<Run>(),
     [partial, stream] = useState("");
   const lock = useRef(false),
-    saves = useRef(Promise.resolve());
+    saves = useRef<Promise<unknown>>(Promise.resolve()),
+    committed = useRef<Workspace | null>(null);
   const thread = ws.threads.find((t) => t.id === ws.current)!,
     project = ws.projects.find((p) => p.id === thread.project)!;
   const list = useMemo(() => {
@@ -145,7 +151,8 @@ function Desktop({ data }: { data: Init }) {
     );
     return ws.tasks.filter((t) => ids.has(t.thread));
   }, [ws.threads, ws.tasks, project.id]);
-  const linked = list.find((t) => t.thread === thread.id);
+  const own = ws.threads.filter((t) => t.project === project.id),
+    linked = list.find((t) => t.thread === thread.id);
   const task =
     page === "Conversation"
       ? linked
@@ -289,27 +296,78 @@ function Desktop({ data }: { data: Init }) {
     mq.addEventListener("change", resize);
     return () => mq.removeEventListener("change", resize);
   }, []);
-  const committed = useRef<Workspace | null>(null);
+  /** Stores one state of the workspace once every earlier one is stored. */
+  function commit(next: Workspace, gone?: Gone) {
+    const result = saves.current.then(async () => {
+      const keys = ["threads", "projects", "tasks"] as const;
+      const order: Record<string, unknown> = {
+        current: next.current,
+        paused: next.paused,
+      };
+      const changed: Record<string, unknown> = {};
+      for (const k of keys) {
+        const previous = new Set<unknown>(committed.current?.[k] || []);
+        order[k] = next[k].map((row) => row.id);
+        changed[k] = next[k].filter((row) => !previous.has(row));
+      }
+      const r = await request(gone ? "delete" : "save", {
+        order,
+        changed,
+        gone,
+      });
+      committed.current = next;
+      return r;
+    });
+    saves.current = result.catch(() => {});
+    return result;
+  }
   useEffect(() => {
-    saves.current = saves.current
-      .then(async () => {
-        const keys = ["threads", "projects", "tasks"] as const;
-        const order: Record<string, unknown> = {
-          current: ws.current,
-          paused: ws.paused,
-        };
-        const changed: Record<string, unknown> = {};
-        for (const k of keys) {
-          const previous = new Set<unknown>(committed.current?.[k] || []);
-          order[k] = ws[k].map((row) => row.id);
-          changed[k] = ws[k].filter((row) => !previous.has(row));
-        }
-        await request("save", { order, changed });
-        committed.current = ws;
-        warn("");
-      })
-      .catch((e) => warn("Save failed · " + e.message));
+    if (ws === committed.current) return;
+    commit(ws).then(
+      () => warn(""),
+      (e) => warn("Save failed · " + e.message),
+    );
   }, [ws]);
+  async function erase(kind: "threads" | "projects") {
+    const { gone, workspace } = without(
+      ws,
+      kind,
+      kind === "threads" ? thread.id : project.id,
+    );
+    let result;
+    try {
+      result = await commit(workspace, gone);
+    } catch (e) {
+      // It may have been deleted all the same. The next save stores what is on screen.
+      committed.current = null;
+      throw e;
+    }
+    set(workspace);
+    edit((d) =>
+      Object.fromEntries(
+        Object.entries(d).filter(([id]) => !gone.threads.includes(id)),
+      ),
+    );
+    go("Conversation");
+    close();
+    notify(
+      result.warning ||
+        (kind === "threads" ? "Conversation deleted" : "Project deleted"),
+    );
+  }
+  async function exportAs(kind: "threads" | "projects", format: "md" | "json") {
+    const row = kind === "threads" ? thread : project,
+      title = "title" in row ? row.title : row.name;
+    const path = await pick({
+      save: fileName(title) + "." + format,
+      kinds: [[format === "md" ? "Markdown" : "JSON", format]],
+    });
+    if (!path) return;
+    await saves.current;
+    await request("export", { kind, key: row.id, path });
+    close();
+    notify("Exported to " + path);
+  }
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => notify(""), 4800);
@@ -546,6 +604,8 @@ function Desktop({ data }: { data: Init }) {
       : [["Compact conversation", () => compact()] as [string, () => void]]),
     ["Token usage", () => go("Usage")],
     ["Project details", () => open("edit")],
+    ["Export or delete conversation", () => open("threads")],
+    ["Export or delete project", () => open("projects")],
     ["Tasks", () => go("Tasks")],
     ["Agents", () => go("Agents")],
     ["Settings", () => go("Settings")],
@@ -692,30 +752,40 @@ function Desktop({ data }: { data: Init }) {
                     {ws.threads
                       .filter((t) => t.project === p.id)
                       .map((t) => (
-                        <button
-                          className={
-                            thread === t && page === "Conversation"
-                              ? "selected"
-                              : ""
-                          }
-                          key={t.id}
-                          title={t.title}
-                          onClick={() => chat(t.id)}
-                        >
-                          <i
+                        <div className="chatrow" key={t.id}>
+                          <button
                             className={
-                              "dot " +
-                              (active?.thread === t.id
-                                ? "blue"
-                                : t === thread
-                                  ? linked?.status === "In review"
-                                    ? "amber"
-                                    : "mint"
-                                  : "")
+                              thread === t && page === "Conversation"
+                                ? "selected"
+                                : ""
                             }
-                          />
-                          <span>{t.title}</span>
-                        </button>
+                            title={t.title}
+                            onClick={() => chat(t.id)}
+                          >
+                            <i
+                              className={
+                                "dot " +
+                                (active?.thread === t.id
+                                  ? "blue"
+                                  : t === thread
+                                    ? linked?.status === "In review"
+                                      ? "amber"
+                                      : "mint"
+                                    : "")
+                              }
+                            />
+                            <span>{t.title}</span>
+                          </button>
+                          {t === thread && (
+                            <button
+                              className="icon"
+                              title="Export or delete conversation"
+                              onClick={() => open("threads")}
+                            >
+                              <Ellipsis />
+                            </button>
+                          )}
+                        </div>
                       ))}
                   </div>
                 )}
@@ -822,6 +892,7 @@ function Desktop({ data }: { data: Init }) {
         {page === "Usage" && (
           <UsageView
             notify={notify}
+            busy={busy}
             clis={Object.keys(cfg.cli).filter(
               (id) => !cfg.localOnly && cfg.cli[id].enabled,
             )}
@@ -954,6 +1025,26 @@ function Desktop({ data }: { data: Init }) {
           </div>
         </Dialog>
       )}
+      {(modal === "threads" || modal === "projects") && (
+        <DataDialog
+          kind={modal}
+          title={modal === "threads" ? thread.title : project.name}
+          counts={{
+            conversations: own.length,
+            messages: (modal === "threads" ? [thread] : own).reduce(
+              (n, t) => n + t.messages.length,
+              0,
+            ),
+            tasks: list.filter(
+              (t) => modal === "projects" || t.thread === thread.id,
+            ).length,
+          }}
+          busy={busy}
+          close={close}
+          save={(format) => exportAs(modal, format)}
+          erase={() => erase(modal)}
+        />
+      )}
       {["edit", "new", "task", "patch", "attach"].includes(modal) && (
         <Form
           kind={modal}
@@ -967,6 +1058,7 @@ function Desktop({ data }: { data: Init }) {
           }
           make={make}
           attach={(s) => write(draft + s)}
+          data={() => open("projects")}
           review={(r) => {
             if (task) {
               taskEdit(task, { review: r, status: "In review" });

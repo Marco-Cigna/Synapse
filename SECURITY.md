@@ -11,6 +11,7 @@
 - Local CLIs are off by default. Once enabled, sending a message or running a task passes its text directly to the selected CLI for processing by its provider. This includes text attached to the prompt. Earlier turns and compacted notes are excluded unless you select **Include earlier turns** for that message. With **Keep warm** on, the CLI starts when you begin typing and may contact its provider. It does not receive your draft until you send it. Opening **Usage** asks each enabled CLI for its plan limits, without a prompt or any of your text.
 - A CLI runs in an empty temporary folder with a reduced environment. API keys in environment variables are not passed on. Synapse stores no keys or passwords.
 - Patches are applied in a separate Git worktree. Your checked-out branch is not changed and nothing is pushed.
+- A deleted conversation is removed from the database file, not only from the list. [What deletion covers](docs/DATA.md#delete).
 - The installer verifies checksums for Python packages and for the llama.cpp download.
 
 ## What it does not protect

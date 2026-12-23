@@ -42,6 +42,7 @@ jobs:
           npm run check
           npm run build
           npm test
+          npm run test:ui
       - name: Desktop
         working-directory: apps/desktop/src-tauri
         run: |
