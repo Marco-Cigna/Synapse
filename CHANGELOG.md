@@ -20,6 +20,7 @@ Not released yet.
 - Everything works with the keyboard, in Windows contrast themes and at 200% scaling. Screen readers hear names, places and changes.
 - Ctrl+Plus and Ctrl+Minus change the size of the whole window.
 - Replies format headings, lists, task lists, tables, quotes, links and highlighted code blocks, with safe link checks and streaming updates.
+- Titles, file names and text sent to the engine never split characters or block saving.
 
 ## 0.1.0
 

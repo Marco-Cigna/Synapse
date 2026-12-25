@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  clipText,
   pick,
   request,
   uid,
@@ -223,7 +224,7 @@ export function Form(p: FormProps) {
     kind === "edit"
       ? project.name
       : kind === "task"
-        ? p.value.split("\n")[0].slice(0, 70)
+        ? clipText(p.value.split("\n")[0], 70)
         : "",
   );
   const [path, setPath] = useState(kind === "new" ? "" : project.path),

@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  clipText,
   fileName,
   fresh,
   nameOf,
@@ -591,7 +592,8 @@ function Desktop({ data }: { data: Init }) {
                 title: t.messages.length
                   ? t.title
                   : t.title === "New conversation"
-                    ? o.text.trim().split("\n")[0].slice(0, 64)
+                    ? clipText(o.text.trim().split("\n")[0], 64) ||
+                      "New conversation"
                     : t.title,
                 messages: [...t.messages, user, bot],
               }
