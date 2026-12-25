@@ -15,6 +15,7 @@ Not released yet.
 - Review patches in projects with long file paths.
 - Everything works with the keyboard, in Windows contrast themes and at 200% scaling. Screen readers hear names, places and changes.
 - Ctrl+Plus and Ctrl+Minus change the size of the whole window.
+- Replies format headings, lists, task lists, tables, quotes, links and highlighted code blocks, with safe link checks and streaming updates.
 
 ## 0.1.0
 

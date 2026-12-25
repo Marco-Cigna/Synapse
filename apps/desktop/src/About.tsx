@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
-import { Rich } from "./Chat";
+import { Rich } from "./Rich";
 import { call, native } from "./state";
 
 type Stage =

@@ -169,6 +169,68 @@ fn show_notices() -> Result<(), String> {
         .map(drop)
         .map_err(|e| e.to_string())
 }
+fn validate_link(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("Only http and https links can be opened.".into());
+    }
+    let parsed = tauri::Url::parse(trimmed)
+        .map_err(|_| "Only http and https links can be opened.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Only http and https links can be opened.".into());
+    }
+    Ok(parsed.into())
+}
+#[cfg(windows)]
+fn launch_url(url: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *const std::ffi::c_void,
+            op: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let wide = |s: &str| {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let op = wide("open");
+    let target = wide(url);
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if code <= 32 {
+        return Err("Could not open the link in your browser.".into());
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn launch_url(_url: &str) -> Result<(), String> {
+    Err("Opening links is supported on Windows only.".into())
+}
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    let checked = validate_link(&url)?;
+    launch_url(&checked)
+}
 /// Looks for a newer version. Runs only when the user asks for it.
 #[tauri::command]
 async fn find_update(app: AppHandle) -> Result<Option<Value>, String> {
@@ -284,6 +346,7 @@ fn main() {
             pick,
             about,
             show_notices,
+            open_link,
             find_update,
             fetch_update,
             install_update
@@ -307,4 +370,32 @@ fn main() {
                 finish(app);
             }
         });
+}
+#[cfg(test)]
+mod link_tests {
+    use super::validate_link;
+
+    #[test]
+    fn allows_http_and_https_only() {
+        assert_eq!(
+            validate_link("https://example.com/docs?a=1&b=2#top").unwrap(),
+            "https://example.com/docs?a=1&b=2#top"
+        );
+        assert_eq!(
+            validate_link("http://127.0.0.1:8080/path").unwrap(),
+            "http://127.0.0.1:8080/path"
+        );
+        for bad in [
+            "",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///C:/Windows/System32/calc.exe",
+            "ftp://example.com/file",
+            "https://example.com/a b",
+            "https://example.com/\nfoo",
+            "mailto:test@example.com",
+        ] {
+            assert!(validate_link(bad).is_err(), "expected rejection for {bad}");
+        }
+    }
 }
