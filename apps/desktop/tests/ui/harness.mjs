@@ -232,17 +232,26 @@ export async function open(
     machine = {},
     commands = {},
     sample = false,
+    folder: customFolder,
+    siteDir = site,
+    engineDir = join(root, "engine"),
+    env = {},
+    onRequest,
+    onEvent,
+    present = false,
   } = {},
 ) {
   commands = {
     about: () => ({ version: "0.0.0", updates: false, notices: false }),
     ...commands,
   };
-  const folder = await mkdtemp(join(tmpdir(), "synapse-ui-")),
+  const ownsFolder = !customFolder,
+    folder = customFolder || (await mkdtemp(join(tmpdir(), "synapse-ui-"))),
     config = join(folder, "synapse.json"),
     data = join(folder, "data"),
     problems = [];
-  await writeFile(config, JSON.stringify({ data, ...machine }));
+  if (ownsFolder || !existsSync(config))
+    await writeFile(config, JSON.stringify({ data, ...machine }));
   const { security } = JSON.parse(
     await readFile(
       join(root, "apps/desktop/src-tauri/tauri.conf.json"),
@@ -251,7 +260,7 @@ export async function open(
   ).app;
   const server = createServer(async ({ url }, reply) => {
     const name = url === "/" ? "/index.html" : url.split("?")[0];
-    const body = await readFile(join(site, name)).catch(() => {});
+    const body = await readFile(join(siteDir, name)).catch(() => {});
     reply.writeHead(body ? 200 : name === "/favicon.ico" ? 204 : 404, {
       "content-security-policy": security.csp,
       "content-type": types[extname(name)] || "application/octet-stream",
@@ -260,8 +269,8 @@ export async function open(
   }).listen(0, "127.0.0.1");
   const engine = spawn(
     python,
-    ["-I", "-u", "-X", "utf8", join(root, "engine/worker.py")],
-    { env: { ...process.env, SYNAPSE_CONFIG: config } },
+    ["-I", "-u", "-X", "utf8", join(engineDir, "worker.py")],
+    { env: { ...process.env, SYNAPSE_CONFIG: config, ...env } },
   );
   engine.stderr.pipe(process.stderr);
   const edge = spawn(browser, [
@@ -287,6 +296,12 @@ export async function open(
     { run } = driver;
   cdp.listen(async ({ method, params, sessionId: from }) => {
     if (from !== sessionId) return;
+    if (method === "Page.screencastFrame") {
+      send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(
+        () => {},
+      );
+      return;
+    }
     if (method === "Runtime.exceptionThrown")
       problems.push(params.exceptionDetails.exception?.description);
     if (method === "Log.entryAdded" && params.entry.level === "error")
@@ -296,18 +311,22 @@ export async function open(
     let value = null,
       error;
     try {
-      if (name === "request")
-        engine.stdin.write(JSON.stringify(args.message) + "\n");
-      else if (commands[name]) value = await commands[name](args);
+      if (name === "request") {
+        const line = JSON.stringify(args.message) + "\n";
+        onRequest?.(args.message, Buffer.byteLength(line, "utf8"));
+        engine.stdin.write(line);
+      } else if (commands[name]) value = await commands[name](args);
       else throw `Unexpected command ${name}`;
     } catch (e) {
       error = String(e);
     }
     await run((...a) => window.__settle(...a), id, value ?? null, error);
   });
-  createInterface({ input: engine.stdout }).on("line", (line) =>
-    run((event) => window.__emit("synapse", event), JSON.parse(line)),
-  );
+  createInterface({ input: engine.stdout }).on("line", (line) => {
+    const event = JSON.parse(line);
+    onEvent?.(event);
+    run((e) => window.__emit("synapse", e), event).catch(() => {});
+  });
   for (const domain of ["Page", "Runtime", "Log", "Accessibility"])
     await send(domain + ".enable");
   await send("Runtime.addBinding", { name: "__shell" });
@@ -316,8 +335,39 @@ export async function open(
       source: `(${shell})()`,
     });
   await driver.resize(width, height, scale);
+  if (present) {
+    await send("Page.bringToFront");
+    await send("Page.startScreencast", {
+      format: "jpeg",
+      quality: 10,
+      everyNthFrame: 1,
+    });
+  }
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const close = async () => {
+    engine.stdin.end();
+    server.close();
+    await cdp.send("Browser.close").catch(() => {});
+    cdp.close();
+    await Promise.all(
+      [engine, edge].map(
+        (p) =>
+          p.exitCode ??
+          Promise.race([
+            new Promise((r) => p.once("exit", r)),
+            sleep(8000, null, { ref: false }),
+          ]),
+      ),
+    );
+    edge.kill();
+    engine.kill();
+    if (ownsFolder)
+      await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(
+        () => {},
+      );
+  };
   const app = Object.assign(driver, {
+    close,
     data,
     /** Every byte in the data folder, to see what is left on disk. */
     async stored() {
@@ -336,27 +386,7 @@ export async function open(
       await app.until(() => document.querySelector(".shell"));
     },
   });
-  t.after(async () => {
-    engine.stdin.end();
-    server.close();
-    await cdp.send("Browser.close").catch(() => {});
-    cdp.close();
-    await Promise.all(
-      [engine, edge].map(
-        (p) =>
-          p.exitCode ??
-          Promise.race([
-            new Promise((r) => p.once("exit", r)),
-            sleep(8000, null, { ref: false }),
-          ]),
-      ),
-    );
-    edge.kill();
-    engine.kill();
-    await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(
-      () => {},
-    );
-  });
+  t?.after?.(close);
   await app.load();
   return app;
 }
