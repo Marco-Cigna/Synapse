@@ -1,14 +1,27 @@
 /** Opens the built interface in Microsoft Edge, connected to the real engine and temporary
  * data. Only the desktop shell is replaced. No prompt leaves this PC. With `sample`, it
  * shows the sample data of the browser preview instead. */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const root = resolve(import.meta.dirname, "../../../.."),
   site = join(root, "apps/desktop/dist/client"),
@@ -223,6 +236,297 @@ export function drive(send, problems = []) {
   return app;
 }
 
+const EMPTY_SYNC_LEVELDB_NAMES = new Set([
+  "LevelDB",
+  "CURRENT",
+  "LOCK",
+  "LOG",
+  "LOG.old",
+]);
+const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES", "EMFILE"]);
+
+function errorTag(err) {
+  if (err && typeof err === "object") {
+    if (typeof err.code === "string" && err.code) return err.code;
+    if (err.name === "SyntaxError") return "SyntaxError";
+    if (typeof err.errstr === "string" && err.errstr) return err.errstr;
+  }
+  return "Error";
+}
+
+async function retryLocked(fn, maxWaitMs = 2000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      const code = err?.code;
+      const busySqlite =
+        code === "ERR_SQLITE_ERROR" &&
+        /locked|busy|unable to open/i.test(String(err?.message || ""));
+      if (
+        (TRANSIENT_FS_CODES.has(code) || busySqlite) &&
+        Date.now() < deadline
+      ) {
+        await sleep(50, null, { ref: false });
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+function countNonDefaultBookmarks(node) {
+  if (!node || typeof node !== "object") return 0;
+  let n = node.type === "url" && node.source !== "oem_preload" ? 1 : 0;
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) n += countNonDefaultBookmarks(child);
+  }
+  return n;
+}
+
+function isEmptySyncSkeletonFile(rel, isDir, size) {
+  const parts = rel.split(/[\\/]/);
+  const base = parts[parts.length - 1];
+  if (isDir) return parts.length === 1 && base === "LevelDB";
+  if (parts.length !== 2 || parts[0] !== "LevelDB") return false;
+  if (EMPTY_SYNC_LEVELDB_NAMES.has(base)) return size <= 1024;
+  if (/^(MANIFEST-\d+|\d+\.log)$/.test(base)) return size <= 1024;
+  return false;
+}
+
+/** Counts account, sync, bookmark and non-local history markers without reading values. */
+export async function inspectBrowserProfile(dir, { retryMs = 2000 } = {}) {
+  const counts = {
+    accountInfo: 0,
+    prefAccountMarkers: 0,
+    localStateAccounts: 0,
+    syncDataDirs: 0,
+    syncDataFiles: 0,
+    syncDataBytes: 0,
+    syncActivityEntries: 0,
+    nonDefaultBookmarks: 0,
+    historyTotal: 0,
+    historyNonLocal: 0,
+    inspectionErrors: [],
+  };
+
+  async function readJsonFile(full, label) {
+    let raw;
+    try {
+      raw = await retryLocked(() => readFile(full, "utf8"), retryMs);
+    } catch (err) {
+      if (err?.code === "ENOENT") return null;
+      counts.inspectionErrors.push(
+        `${label} could not be read (${errorTag(err)})`,
+      );
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        counts.inspectionErrors.push(
+          `${label} could not be parsed (TypeError)`,
+        );
+        return null;
+      }
+      return parsed;
+    } catch (err) {
+      counts.inspectionErrors.push(
+        `${label} could not be parsed (${errorTag(err)})`,
+      );
+      return null;
+    }
+  }
+
+  async function walk(cur, depth = 0) {
+    let entries;
+    try {
+      entries = await retryLocked(
+        () => readdir(cur, { withFileTypes: true }),
+        retryMs,
+      );
+    } catch (err) {
+      if (err?.code === "ENOENT") return;
+      const where = depth === 0 ? "profile folder" : "profile subfolder";
+      counts.inspectionErrors.push(
+        `${where} could not be listed (${errorTag(err)})`,
+      );
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(cur, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "Sync Data") {
+          counts.syncDataDirs++;
+          let inside;
+          try {
+            inside = await retryLocked(
+              () => readdir(full, { recursive: true }),
+              retryMs,
+            );
+          } catch (err) {
+            if (err?.code !== "ENOENT") {
+              counts.inspectionErrors.push(
+                `Sync Data could not be listed (${errorTag(err)})`,
+              );
+            }
+            continue;
+          }
+          for (const rel of inside) {
+            let st;
+            try {
+              st = await retryLocked(() => stat(join(full, rel)), retryMs);
+            } catch (err) {
+              if (err?.code !== "ENOENT") {
+                counts.inspectionErrors.push(
+                  `Sync Data entry could not be read (${errorTag(err)})`,
+                );
+              }
+              continue;
+            }
+            const isDir = st.isDirectory();
+            if (!isDir) {
+              counts.syncDataFiles++;
+              counts.syncDataBytes += st.size;
+            }
+            if (!isEmptySyncSkeletonFile(String(rel), isDir, st.size)) {
+              counts.syncActivityEntries++;
+            }
+          }
+          continue;
+        }
+        await walk(full, depth + 1);
+      } else if (entry.name === "Preferences") {
+        const prefs = await readJsonFile(full, "Preferences");
+        if (!prefs) continue;
+        if (Array.isArray(prefs.account_info)) {
+          counts.accountInfo += prefs.account_info.length;
+        }
+        if (prefs.google?.services?.account_id) counts.prefAccountMarkers++;
+        if (prefs.google?.services?.username) counts.prefAccountMarkers++;
+        if (prefs.edge?.account_id) counts.prefAccountMarkers++;
+        if (prefs.signin?.last_used_account_id) counts.prefAccountMarkers++;
+        if (prefs.sync?.requested) counts.prefAccountMarkers++;
+      } else if (entry.name === "Local State" && depth === 0) {
+        const state = await readJsonFile(full, "Local State");
+        if (!state) continue;
+        for (const info of Object.values(state.profile?.info_cache || {})) {
+          if (!info || typeof info !== "object") continue;
+          if (
+            info.user_name ||
+            info.gaia_name ||
+            info.gaia_id ||
+            info.edge_account_id ||
+            info.edge_account_puid ||
+            info.edge_account_cid ||
+            info.hosted_domain ||
+            info.signin_state > 0
+          ) {
+            counts.localStateAccounts++;
+          }
+        }
+      } else if (entry.name === "Bookmarks") {
+        const marks = await readJsonFile(full, "Bookmarks");
+        if (!marks) continue;
+        for (const root of Object.values(marks.roots || {})) {
+          counts.nonDefaultBookmarks += countNonDefaultBookmarks(root);
+        }
+      } else if (entry.name === "History") {
+        try {
+          const row = await retryLocked(() => {
+            let db;
+            try {
+              db = new DatabaseSync(full, { readOnly: true });
+              const table = db
+                .prepare(
+                  "SELECT 1 FROM sqlite_master WHERE type='table' AND name='urls'",
+                )
+                .get();
+              if (!table) return { total: 0, non_local: 0 };
+              return db
+                .prepare(
+                  "SELECT COUNT(*) AS total, SUM(CASE WHEN url NOT LIKE 'http://127.0.0.1:%' AND url <> 'about:blank' THEN 1 ELSE 0 END) AS non_local FROM urls",
+                )
+                .get();
+            } finally {
+              try {
+                db?.close();
+              } catch {}
+            }
+          }, retryMs);
+          counts.historyTotal += Number(row?.total || 0);
+          counts.historyNonLocal += Number(row?.non_local || 0);
+        } catch (err) {
+          if (existsSync(full)) {
+            counts.inspectionErrors.push(
+              `History could not be read (${errorTag(err)})`,
+            );
+          }
+        }
+      }
+    }
+  }
+  await walk(dir);
+  return counts;
+}
+
+export async function assertProfileSignedOut(dir, options) {
+  const counts = await inspectBrowserProfile(dir, options);
+  const issues = [...counts.inspectionErrors];
+  if (counts.accountInfo > 0) {
+    issues.push(`account_info has ${counts.accountInfo} entry(s)`);
+  }
+  if (counts.prefAccountMarkers > 0) {
+    issues.push(
+      `Preferences has ${counts.prefAccountMarkers} account/sync marker(s)`,
+    );
+  }
+  if (counts.localStateAccounts > 0) {
+    issues.push(
+      `Local State has ${counts.localStateAccounts} signed-in profile(s)`,
+    );
+  }
+  if (counts.syncActivityEntries > 0 || counts.syncDataBytes > 2048) {
+    issues.push(
+      `Sync Data shows sync activity (${counts.syncActivityEntries} non-skeleton entry(s), ${counts.syncDataBytes} bytes)`,
+    );
+  }
+  if (counts.nonDefaultBookmarks > 0) {
+    issues.push(
+      `Bookmarks has ${counts.nonDefaultBookmarks} non-default entry(s)`,
+    );
+  }
+  if (counts.historyNonLocal > 0) {
+    issues.push(`History has ${counts.historyNonLocal} non-local URL(s)`);
+  }
+  if (issues.length) {
+    throw Error(
+      `Test browser profile is not signed out or clean: ${issues.join("; ")}`,
+    );
+  }
+  return counts;
+}
+
+async function killProcessTree(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  if (process.platform === "win32" && proc.pid) {
+    await execFileAsync("taskkill", [
+      "/PID",
+      String(proc.pid),
+      "/T",
+      "/F",
+    ]).catch(() => {});
+  }
+  try {
+    proc.kill();
+  } catch {}
+  await Promise.race([
+    new Promise((r) => (proc.exitCode !== null ? r() : proc.once("exit", r))),
+    sleep(3000, null, { ref: false }),
+  ]);
+}
+
 export async function open(
   t,
   {
@@ -267,25 +571,37 @@ export async function open(
     });
     reply.end(body);
   }).listen(0, "127.0.0.1");
+  await once(server, "listening");
   const engine = spawn(
     python,
     ["-I", "-u", "-X", "utf8", join(engineDir, "worker.py")],
     { env: { ...process.env, SYNAPSE_CONFIG: config, ...env } },
   );
   engine.stderr.pipe(process.stderr);
+  const browserDir = join(folder, "browser");
+  await mkdir(browserDir, { recursive: true });
+  await writeFile(join(browserDir, "First Run"), "");
   const edge = spawn(browser, [
     "--headless=new",
     "--remote-debugging-port=0",
-    `--user-data-dir=${join(folder, "browser")}`,
+    `--user-data-dir=${browserDir}`,
+    "--inprivate",
+    "--enable-automation",
+    "--disable-sync",
     "--no-first-run",
+    "--no-default-browser-check",
     "--disable-extensions",
+    "--disable-default-apps",
     "--disable-background-networking",
     "--disable-component-update",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
     "about:blank",
   ]);
-  const cdp = await connect(join(folder, "browser")),
+  const cdp = await connect(browserDir),
+    { browserContextId } = await cdp.send("Target.createBrowserContext"),
     { targetId } = await cdp.send("Target.createTarget", {
       url: "about:blank",
+      browserContextId,
     }),
     { sessionId } = await cdp.send("Target.attachToTarget", {
       targetId,
@@ -344,28 +660,36 @@ export async function open(
     });
   }
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-  const close = async () => {
-    engine.stdin.end();
-    server.close();
-    await cdp.send("Browser.close").catch(() => {});
-    cdp.close();
-    await Promise.all(
-      [engine, edge].map(
-        (p) =>
-          p.exitCode ??
-          Promise.race([
-            new Promise((r) => p.once("exit", r)),
-            sleep(8000, null, { ref: false }),
-          ]),
-      ),
-    );
-    edge.kill();
-    engine.kill();
-    if (ownsFolder)
-      await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(
-        () => {},
-      );
-  };
+  let closed;
+  const close = () =>
+    (closed ??= (async () => {
+      try {
+        engine.stdin.end();
+        server.close();
+        await cdp.send("Browser.close").catch(() => {});
+        cdp.close();
+        await Promise.all(
+          [engine, edge].map(
+            (p) =>
+              p.exitCode ??
+              Promise.race([
+                new Promise((r) => p.once("exit", r)),
+                sleep(8000, null, { ref: false }),
+              ]),
+          ),
+        );
+        await killProcessTree(edge);
+        await killProcessTree(engine);
+        await assertProfileSignedOut(browserDir);
+      } finally {
+        if (ownsFolder)
+          await rm(folder, {
+            recursive: true,
+            force: true,
+            maxRetries: 10,
+          }).catch(() => {});
+      }
+    })());
   const app = Object.assign(driver, {
     close,
     data,
