@@ -154,6 +154,36 @@ test("unreported counts stay unknown and quiet days are kept", () => {
   assert.deepEqual([days[0].total, days[1].total], [0, 20]);
 });
 
+test("daily report includes leap day and crosses year-end boundary", () => {
+  const leapRows = [
+    { day: "2024-02-28", provider: "codex", cloud: 1, input: 3, output: 2 },
+    { day: "2024-03-01", provider: "codex", cloud: 1, input: 4, output: 1 },
+  ];
+  const leapDays = daily({ today: "2024-03-01", rows: leapRows }, 3);
+  assert.deepEqual(
+    leapDays.map((d) => d.day),
+    ["2024-02-28", "2024-02-29", "2024-03-01"],
+  );
+  assert.deepEqual(
+    leapDays.map((d) => d.total),
+    [5, 0, 5],
+  );
+
+  const yearEndRows = [
+    { day: "2025-12-30", provider: "id-1", cloud: 0, input: 6, output: 4 },
+    { day: "2026-01-01", provider: "id-1", cloud: 0, input: 2, output: 3 },
+  ];
+  const yearEndDays = daily({ today: "2026-01-01", rows: yearEndRows }, 3);
+  assert.deepEqual(
+    yearEndDays.map((d) => d.day),
+    ["2025-12-30", "2025-12-31", "2026-01-01"],
+  );
+  assert.deepEqual(
+    yearEndDays.map((d) => d.total),
+    [10, 0, 5],
+  );
+});
+
 test("axis limits are round and never below the data", () => {
   for (const [max, top] of [
     [0, 1],
