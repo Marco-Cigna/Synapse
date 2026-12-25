@@ -427,10 +427,13 @@ class ContentTests(unittest.TestCase):
         approval = {"subject": REVIEW, "kind": "patch"}
         calls = {
             "start_run": lambda: {"thread": "t1"},
+            "set_limits": lambda: {"run": records.start_run(db, "t1"), "limits": {}},
+            "pause": lambda: {"run": records.start_run(db, "t1")},
             "start_step": lambda: {
                 "run": records.start_run(db, "t1"),
                 "kind": "check",
             },
+            "extend_step": lambda: {"step": step(), "more": {"input": 1}},
             "finish_step": lambda: {"step": step(), "status": "failed"},
             "interrupt": dict,
             "decide": lambda: {"step": step(cut=True), "decision": "retry"},
@@ -443,7 +446,8 @@ class ContentTests(unittest.TestCase):
             for name, function in inspect.getmembers(records, inspect.isfunction)
             if "db" in inspect.signature(function).parameters
         }
-        self.assertEqual(set(found), {*calls, *helpers})
+        reading = {"with_steps", "task_runs", "recent"}
+        self.assertEqual(set(found), {*calls, *helpers, *reading})
         for name, good in calls.items():
             function = getattr(records, name)
             function(db, **good())

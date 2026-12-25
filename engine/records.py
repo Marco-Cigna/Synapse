@@ -49,7 +49,7 @@ FORMS = {
     "subject": ID,
     "kind": "answer|preview|check|approve|apply",
     "approval": "patch|brief",
-    "status": "done|failed|stopped",
+    "status": "done|failed|stopped|paused",
     "decision": "retry|give up",
     "suite": f"gradle|python|npm|{HASH}",
     "review": "[0-9a-f]{32}",
@@ -58,6 +58,7 @@ FORMS = {
 }
 LIMITS = ("tokens", "seconds", "attempts")
 RESULTS = ("exit", "tests")
+AMOUNTS = (*usage.COUNTS, "seconds")
 NUMBERS = ("limits", "result", "reserved", "estimated", "reported")
 
 
@@ -127,6 +128,26 @@ def start_run(
         return insert(db, "runs", {**row, "started": int(time.time())})
 
 
+def set_limits(db, run, limits):
+    """Replace the limits of a run. The next step or model call is held to the new ones."""
+    row = {**fit(run=run), "limits": numbers(limits, LIMITS, exact=True)}
+    with writing(db):
+        changed = db.execute("UPDATE runs SET limits=:limits WHERE id=:run", row)
+        if not changed.rowcount:
+            raise ValueError("Unknown run")
+
+
+def pause(db, run):
+    """Note that a run waits for the user, unless one of its steps still runs or needs a
+    decision."""
+    with writing(db):
+        db.execute(
+            """UPDATE runs SET status='paused'
+            WHERE id=? AND status NOT IN ('started','interrupted')""",
+            (run,),
+        )
+
+
 def start_step(
     db,
     run,
@@ -138,16 +159,17 @@ def start_step(
     tree=None,
     reserved=None,
     estimated=None,
+    allow=None,
 ):
     """Record a step before its action begins and return its ID.
 
-    A run that began without a task joins the one named here."""
+    A run that began without a task joins the one named here. `allow` is called with the
+    run and the kind while nothing else can write, and refuses the step with an error."""
     fit(task=task)
     row = fit(run=run, kind=kind, suite=suite, review=review, tree=tree)
-    names = (*usage.COUNTS, "seconds")
     row.update(
-        reserved=numbers(reserved, names, exact=True),
-        estimated=numbers(estimated, names, exact=True),
+        reserved=numbers(reserved, AMOUNTS, exact=True),
+        estimated=numbers(estimated, AMOUNTS, exact=True),
         status="started",
     )
     with writing(db):
@@ -160,6 +182,8 @@ def start_step(
             raise ValueError(
                 "An earlier attempt was interrupted. Choose whether to retry it."
             )
+        if allow:
+            allow(run, kind)
         joined = db.execute(
             "UPDATE runs SET status='started',task=coalesce(task,?) WHERE id=?",
             (task, run),
@@ -168,6 +192,29 @@ def start_step(
             raise ValueError("Unknown run")
         row.update(attempt=attempts + 1, started=int(time.time()))
         return insert(db, "steps", row)
+
+
+def extend_step(db, step, more, *, allow=None):
+    """Reserve more for a step that is running. What it never bounded stays unknown."""
+    more = json.loads(numbers(more, AMOUNTS, exact=True) or "{}")
+    with writing(db):
+        found = db.execute(
+            """SELECT run,kind,estimated,reserved FROM steps
+            WHERE id=? AND status='started'""",
+            (step,),
+        ).fetchone()
+        if not found:
+            raise ValueError("This step is no longer running")
+        run, kind, *kept = found
+        if allow:
+            allow(run, kind)
+        estimated, reserved = (json.loads(amounts or "{}") for amounts in kept)
+        held = {**estimated, **reserved}
+        reserved.update({k: held[k] + more[k] for k in more if k in held})
+        db.execute(
+            "UPDATE steps SET reserved=? WHERE id=?",
+            (numbers(reserved, AMOUNTS, exact=True), step),
+        )
 
 
 def finish_step(
@@ -264,25 +311,51 @@ def approved(db, subject, kind, version):
     return found.fetchone() is not None
 
 
+def with_steps(db, which, *args):
+    """The runs that an SQL condition finds, each with its steps, oldest first."""
+    runs = usage.rows(db, f"SELECT * FROM runs WHERE {which} ORDER BY id", *args)
+    for run in runs:
+        sql = "SELECT * FROM steps WHERE run=? ORDER BY id"
+        run["steps"] = usage.rows(db, sql, run["id"])
+        for row in (run, *run["steps"]):
+            row.update({k: json.loads(row[k]) for k in NUMBERS if row.get(k)})
+    return runs
+
+
+def task_runs(db, run, task=None):
+    """A run and the others of its task, or of the task that it is about to join."""
+    owner = "id=? OR task=coalesce((SELECT task FROM runs WHERE id=?),?)"
+    return with_steps(db, owner, run, run, task)
+
+
+def recent(db, run, kind, suite=None):
+    """What the last 20 finished steps of this kind by the agent of a run used."""
+    found = usage.rows(
+        db,
+        """SELECT seconds,reported FROM steps WHERE status='done' AND kind=? AND suite IS ?
+        AND (SELECT provider FROM runs WHERE id=steps.run)
+        IS (SELECT provider FROM runs WHERE id=?) ORDER BY id DESC LIMIT 20""",
+        kind,
+        suite,
+        run,
+    )
+    return [{**json.loads(x.pop("reported") or "{}"), **x} for x in found]
+
+
 def history(db, *, task=None, review=None, threads=(), subjects=()):
     """The runs of a task, a review or some conversations, with their steps and approvals.
 
     The oldest comes first. Approvals can also be for a subject without a run, such as
     a project or a new task."""
-    runs = usage.rows(
+    runs = with_steps(
         db,
-        """SELECT * FROM runs WHERE task=? OR id IN (SELECT run FROM steps WHERE review=?)
-        OR thread IN (SELECT value FROM json_each(?)) ORDER BY id""",
+        """task=? OR id IN (SELECT run FROM steps WHERE review=?)
+        OR thread IN (SELECT value FROM json_each(?))""",
         task,
         review,
         json.dumps(threads),
     )
-    for run in runs:
-        sql = "SELECT * FROM steps WHERE run=? ORDER BY id"
-        run["steps"] = usage.rows(db, sql, run["id"])
     steps = [step for run in runs for step in run["steps"]]
-    for row in (*runs, *steps):
-        row.update({k: json.loads(row[k]) for k in NUMBERS if row.get(k)})
     subjects = {task, review, *threads, *subjects}
     subjects |= {run["task"] for run in runs} | {step["review"] for step in steps}
     return {
