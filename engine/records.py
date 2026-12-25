@@ -159,6 +159,7 @@ def start_step(
     tree=None,
     reserved=None,
     estimated=None,
+    retry_step=None,
     allow=None,
 ):
     """Record a step before its action begins and return its ID.
@@ -173,8 +174,19 @@ def start_step(
         status="started",
     )
     with writing(db):
+        if retry_step is not None:
+            if (
+                type(retry_step) is not int
+                or not db.execute(
+                    """UPDATE steps SET decision='retry',decided=?
+                WHERE id=? AND run=? AND kind=? AND suite IS ? AND review IS ?
+                AND status='interrupted' AND decision IS NULL""",
+                    (int(time.time()), retry_step, run, kind, suite, review),
+                ).rowcount
+            ):
+                raise ValueError("No matching interrupted step to retry.")
         attempts, undecided = db.execute(
-            """SELECT count(*),sum(status='interrupted' AND decision IS NOT 'retry')
+            """SELECT count(*),sum(status='interrupted' AND decision IS NULL)
             FROM steps WHERE run=? AND kind=? AND suite IS ?""",
             (run, kind, suite),
         ).fetchone()
@@ -262,6 +274,31 @@ def finish_step(
         settle(db, step)
 
 
+def finish_apply(db, step, tree):
+    fit(step=step, tree=tree)
+    changed = db.execute(
+        """UPDATE steps SET status='done',ended=?,tree=?
+        WHERE id=? AND kind='apply' AND status='started' AND (tree IS NULL OR tree=?)""",
+        (int(time.time()), tree, step, tree),
+    )
+    if not changed.rowcount:
+        raise ValueError("No matching branch creation is underway.")
+    settle(db, step)
+
+
+def interruptions(db):
+    rows = db.execute("""SELECT s.id AS step,s.run,s.kind,s.review,s.suite,s.started,r.thread,r.task,r.provider
+        FROM steps s JOIN runs r ON r.id=s.run
+        WHERE s.status='interrupted' AND s.decision IS NULL ORDER BY s.id""")
+    names = [c[0] for c in rows.description]
+    return [dict(zip(names, row)) for row in rows]
+
+
+def unfinished_applies(db):
+    return db.execute("""SELECT s.id,s.review,r.task FROM steps s JOIN runs r ON r.id=s.run
+        WHERE s.status='started' AND s.kind='apply' AND s.review IS NOT NULL""").fetchall()
+
+
 def interrupt(db):
     """Mark every step without an outcome. Call this once, when the engine starts."""
     with writing(db):
@@ -269,6 +306,41 @@ def interrupt(db):
         db.execute("UPDATE steps SET status='interrupted' WHERE status='started'")
         for (step,) in cut:
             settle(db, step)
+
+
+def retry_preview(db, step, thread, task):
+    if type(step) is not int:
+        raise ValueError("Unknown preview")
+    with writing(db):
+        saved = db.execute(
+            """SELECT s.run,s.review,s.attempt FROM steps s JOIN runs r ON r.id=s.run
+            WHERE s.id=? AND s.kind='preview' AND s.status='interrupted'
+            AND s.decision IS NULL AND s.review IS NOT NULL AND r.thread=? AND r.task IS ?""",
+            (step, thread, task),
+        ).fetchone()
+        if not saved:
+            raise ValueError(
+                "No interrupted preview belongs to this task and conversation."
+            )
+        run, review, attempt = saved
+        now = int(time.time())
+        db.execute(
+            "UPDATE steps SET decision='retry',decided=? WHERE id=?", (now, step)
+        )
+        replacement = insert(
+            db,
+            "steps",
+            dict(
+                run=run,
+                review=review,
+                kind="preview",
+                attempt=attempt + 1,
+                status="started",
+                started=now,
+            ),
+        )
+        settle(db, replacement)
+        return replacement, review
 
 
 def decide(db, step, decision):
@@ -279,7 +351,7 @@ def decide(db, step, decision):
     with writing(db):
         decided = db.execute(
             """UPDATE steps SET decision=:decision,decided=:decided
-            WHERE id=:step AND status='interrupted'""",
+            WHERE id=:step AND status='interrupted' AND decision IS NULL""",
             {**row, "decided": int(time.time())},
         )
         if not decided.rowcount:

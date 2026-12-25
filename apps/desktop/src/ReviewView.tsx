@@ -9,7 +9,14 @@ import {
   MessageSquare,
   ShieldCheck,
 } from "lucide-react";
-import { request, type Note, type Task, type Review, native } from "./state";
+import {
+  request,
+  type Interruption,
+  type Note,
+  type Task,
+  type Review,
+  native,
+} from "./state";
 import { listbox } from "./Overlay";
 
 const runningSuites = new Map<string, string>();
@@ -23,6 +30,8 @@ const suiteFor = (patch: string) =>
       : "npm";
 
 export function ReviewView({
+  retry,
+  endRetry,
   stored,
   task,
   save,
@@ -30,6 +39,8 @@ export function ReviewView({
   feedback,
   notify,
 }: {
+  retry?: Interruption;
+  endRetry: (started: boolean) => void;
   stored: () => Promise<void>;
   task: Task;
   save: (r: Review) => void;
@@ -41,9 +52,17 @@ export function ReviewView({
     [current, setCurrent] = useState<Review>(),
     r = current ?? saved,
     [suite, setSuite] = useState(
-      () => runningSuites.get(r.id) ?? suiteFor(r.patch),
+      () => retry?.suite ?? runningSuites.get(r.id) ?? suiteFor(r.patch),
     ),
-    [confirm, setConfirm] = useState(""),
+    [confirm, setConfirm] = useState<string>(
+      retry?.kind === "check"
+        ? "test"
+        : retry?.kind === "apply"
+          ? "apply"
+          : retry?.kind === "approve"
+            ? "approve"
+            : "",
+    ),
     [submitting, setSubmitting] = useState(false),
     testing = runningSuites.has(r.id),
     loading = native && !current && !testing,
@@ -118,6 +137,7 @@ export function ReviewView({
         task: task.id,
         thread: task.thread,
         confirmed: action,
+        retryStep: retry?.step,
         tree: r.tree,
         review: r.id,
         suite,
@@ -152,6 +172,7 @@ export function ReviewView({
       if (action === "test") runningSuites.delete(r.id);
       setSubmitting(false);
       setConfirm("");
+      if (retry) endRetry(true);
     }
   }
   return (
@@ -350,14 +371,19 @@ export function ReviewView({
                 ? "Run " +
                   suite +
                   " in the detached worktree? This executes project code with your Windows permissions. Only continue if you trust the project and this patch."
-                : "Create a local commit on synapse/" +
-                  r.id.slice(0, 12) +
-                  "? Your current checkout stays unchanged. Nothing is pushed."}
+                : confirm === "approve"
+                  ? "Approve this tested revision?"
+                  : "Create a local commit on synapse/" +
+                    r.id.slice(0, 12) +
+                    "? Your current checkout stays unchanged. Nothing is pushed."}
             </p>
             <button
               className="soft"
               disabled={busy}
-              onClick={() => setConfirm("")}
+              onClick={() => {
+                setConfirm("");
+                if (retry) endRetry(false);
+              }}
             >
               Cancel
             </button>{" "}

@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-import review, store, worker
+import records, review, store, worker
 
 
 SUITE = """import os, subprocess, sys, time, unittest
@@ -223,6 +223,84 @@ class ReviewTests(unittest.TestCase):
         event = self.pipe(req)
         self.assertEqual(event["kind"], "error", event)
         self.assertIn(".gitignore", event["data"]["message"])
+
+    def test_recover_after_ref_creation(self):
+        req = self.preview()
+        self.slow.unlink()
+        key = req["review"]
+        tree = review.tree(self.worktrees / key)
+        self.assertTrue(self.pipe(req)["data"]["tested"])
+        self.assertTrue(
+            self.pipe(dict(req, op="approve", tree=tree))["data"]["approved"]
+        )
+        db = store.initdb(self.root)
+        self.addCleanup(db.close)
+        step = worker.begin(db, dict(req, op="apply"), 1)
+        project = self.root / "project"
+        branch = "synapse/" + key[:12]
+        review.git(project, "branch", branch)
+        self.assertIsNone(review.completed_branch(db, key))
+        review.git(project, "branch", "-D", branch)
+        with patch.object(review, "save_review", side_effect=OSError("crash")):
+            with self.assertRaises(OSError):
+                review.change(key, "apply", db=db)
+        worker.recover(db)
+        worker.recover(db)
+        self.assertEqual(records.interruptions(db), [])
+        self.assertEqual(
+            db.execute("SELECT status,tree FROM steps WHERE id=?", (step,)).fetchone(),
+            ("done", tree),
+        )
+        self.assertEqual(review.change(key, "review", db=db)["branch"], branch)
+        self.assertEqual(
+            review.git(project, "branch", "--list", "synapse/*").strip(), branch
+        )
+
+    def test_restart_before_preview_retry(self):
+        key = self.preview()["review"]
+        db = store.initdb(self.root)
+        try:
+            run = records.start_run(db, "t")
+            step = records.start_step(db, run, "preview", review=key)
+        finally:
+            db.close()
+        choice = dict(op="decide", thread="t", step=step, decision="retry")
+        first = self.pipe(choice)["data"]
+        (item,) = self.pipe({"op": "init"})["data"]["interrupted"]
+        self.assertEqual(item["step"], step)
+        retry = self.pipe(choice)["data"]
+        self.assertEqual(first, retry)
+        request = dict(op="preview", thread="t", **retry)
+        self.assertEqual(self.pipe(dict(request, thread="wrong"))["kind"], "error")
+        result = self.pipe(request)
+        self.assertEqual(result["kind"], "done", result)
+        self.assertEqual((self.worktrees / key / "a.txt").read_bytes(), b"two\n")
+        self.assertEqual(self.pipe(request)["kind"], "error")
+        self.assertEqual(self.pipe({"op": "init"})["data"]["interrupted"], [])
+
+    def test_close_during_check(self):
+        req = self.preview()
+        config = self.root / "synapse.json"
+        config.write_text(json.dumps({"data": str(self.root)}))
+        with subprocess.Popen(
+            [sys.executable, "-I", "-u", worker.__file__],
+            env={**os.environ, "SYNAPSE_CONFIG": str(config)},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+        ) as engine:
+            engine.stdin.write((json.dumps(dict(req, id="r")) + "\n").encode())
+            engine.stdin.flush()
+            self.processes()
+            engine.stdin.close()
+            engine.wait(10)
+        (item,) = self.pipe({"op": "init"})["data"]["interrupted"]
+        self.assertEqual(item["kind"], "check")
+        self.assertEqual(
+            self.pipe(
+                dict(op="decide", thread="t", step=item["step"], decision="give up")
+            )["kind"],
+            "done",
+        )
 
     def processes(self):
         handles = []

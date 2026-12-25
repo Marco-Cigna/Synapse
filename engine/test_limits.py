@@ -507,7 +507,7 @@ class SafetyTests(LimitCase):
 
     def test_a_killed_engine_and_a_retry_give_nothing_back(self):
         run = self.run_with(tokens=1000, seconds=150, attempts=2)
-        for turn in (1, 2):
+        for turn, decision in enumerate(("give up", "retry"), start=1):
             command = [sys.executable, "-I", "-c", CUT, ENGINE, self.root, str(run)]
             with subprocess.Popen(command, stdout=subprocess.PIPE) as engine:
                 self.assertEqual(engine.stdout.readline().strip(), b"ready")
@@ -515,11 +515,7 @@ class SafetyTests(LimitCase):
             self.db = self.open()
             records.interrupt(self.db)
             step = records.task_runs(self.db, run)[0]["steps"][-1]["id"]
-            for decision in ("give up", "retry"):
-                records.decide(self.db, step, decision)
-                if decision == "give up":
-                    with self.assertRaisesRegex(ValueError, "whether to retry"):
-                        self.start(run)
+            records.decide(self.db, step, decision)
             self.assertEqual(self.used(run), 400 * turn)
             self.assertEqual(self.used(run, "seconds"), 60 * turn)
         self.assertIn("attempts", {x["limit"] for x in self.reasons(run)})

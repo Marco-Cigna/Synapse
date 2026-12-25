@@ -133,7 +133,18 @@ export type Workspace = {
   current: string;
   paused: boolean;
 };
+export type Interruption = {
+  step: number;
+  started: number;
+  thread: string;
+  task: string | null;
+  provider: string | null;
+  kind: "answer" | "preview" | "check" | "approve" | "apply";
+  review: string | null;
+  suite: string | null;
+};
 export type Init = {
+  interrupted?: Interruption[];
   incremental?: boolean;
   settings: Settings;
   workspace: Workspace;

@@ -194,12 +194,9 @@ class RecordTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no longer running"):
             records.finish_step(db, cut, "done")
         again = lambda: records.start_step(db, run, "check", suite="python")
-        for decision, left in ((None, "interrupted"), ("give up", "stopped")):
-            if decision:
-                records.decide(db, cut, decision)
-            with self.assertRaisesRegex(ValueError, "whether to retry"):
-                again()
-            self.assertEqual(self.status(), left)
+        with self.assertRaisesRegex(ValueError, "whether to retry"):
+            again()
+        self.assertEqual(self.status(), "interrupted")
         for step in (done, 99):
             with self.assertRaisesRegex(ValueError, "Only an interrupted step"):
                 records.decide(db, step, "retry")
@@ -231,17 +228,16 @@ class RecordTests(unittest.TestCase):
         records.finish_step(db, done, "done")
         self.assertEqual(self.status(), "started")
         records.interrupt(db)
-        for decision, left in ((None, "interrupted"), ("give up", "done")):
-            if decision:
-                records.decide(db, cut, decision)
-            with self.assertRaisesRegex(ValueError, "whether to retry"):
-                apply()
-            self.assertEqual(self.status(), left)
-        records.decide(db, cut, "retry")
+        with self.assertRaisesRegex(ValueError, "whether to retry"):
+            apply()
+        records.decide(db, cut, "give up")
+        self.assertEqual(self.status(), "done")
+        with self.assertRaisesRegex(ValueError, "Only an interrupted"):
+            records.decide(db, cut, "retry")
         records.finish_step(db, apply(), "done")
         self.assertEqual(
             self.steps("attempt", "status", "decision", task=TASK),
-            [(1, "interrupted", "retry"), (2, "done", None), (3, "done", None)],
+            [(1, "interrupted", "give up"), (2, "done", None), (3, "done", None)],
         )
 
     def test_checks_side_by_side_wait_only_for_their_own_decision(self):
@@ -435,12 +431,26 @@ class ContentTests(unittest.TestCase):
             },
             "extend_step": lambda: {"step": step(), "more": {"input": 1}},
             "finish_step": lambda: {"step": step(), "status": "failed"},
+            "finish_apply": lambda: {
+                "step": records.start_step(db, records.start_run(db, "t1"), "apply"),
+                "tree": TREE,
+            },
             "interrupt": dict,
             "decide": lambda: {"step": step(cut=True), "decision": "retry"},
             "approve": lambda: {**approval, "version": TREE},
             "withdraw": lambda: approval,
         }
-        helpers = {"writing", "insert", "settle", "approved", "passed", "history"}
+        helpers = {
+            "writing",
+            "insert",
+            "settle",
+            "approved",
+            "passed",
+            "history",
+            "interruptions",
+            "unfinished_applies",
+            "retry_preview",
+        }
         found = {
             name: inspect.signature(function).parameters
             for name, function in inspect.getmembers(records, inspect.isfunction)
@@ -450,7 +460,8 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(set(found), {*calls, *helpers, *reading})
         for name, good in calls.items():
             function = getattr(records, name)
-            function(db, **good())
+            with db:
+                function(db, **good())
             for argument in set(found[name]) - {"db", "goal"}:
                 for text in texts:
                     if argument in ids and re.fullmatch(r"[\w-]+", text):

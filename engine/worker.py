@@ -1,6 +1,7 @@
 """Private stdin/stdout bridge. No network server is exposed by Synapse."""
 
-import os, sys, threading, time, json, itertools, sqlite3
+import subprocess
+import os, sys, threading, time, json, itertools, sqlite3, uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from pydantic import ValidationError
 
 write_lock = threading.Lock()
 stop = threading.Event()
+closing_engine = threading.Event()
 runtime = Runtime()
 running = None
 checking = {name: threading.Lock() for name in quota.READERS}
@@ -161,7 +163,7 @@ def deleted(*notes):
     return {"warning": " ".join(["Deleted.", *left]) if left else None}
 
 
-def begin(db, req, rev):
+def begin(db, req, rev, preview_id=None):
     op = req["op"]
     task = req.get("task")
     if op in ("probe", "compact") or (op == "generate" and task is None):
@@ -184,6 +186,18 @@ def begin(db, req, rev):
                 raise ValueError("This task belongs to another conversation.")
             if key and review_id != key:
                 raise ValueError("This review does not belong to this task.")
+        retry = req.get("retryStep")
+        if retry is not None:
+            run = interruption(db, req, retry)["run"]
+            return records.start_step(
+                db,
+                run,
+                kind,
+                task=task,
+                review=preview_id or key,
+                suite=req.get("suite") if op == "test" else None,
+                retry_step=retry,
+            )
         if key:
             runs = records.history(db, review=key)["runs"]
         elif task:
@@ -210,7 +224,7 @@ def begin(db, req, rev):
             run,
             kind,
             task=task,
-            review=key,
+            review=preview_id or key,
             suite=req.get("suite") if op == "test" else None,
         )
     except (sqlite3.Error, ValueError, OSError, KeyError) as e:
@@ -218,7 +232,7 @@ def begin(db, req, rev):
 
 
 def finish(step, status, data, **details):
-    if step is None:
+    if step is None or closing_engine.is_set():
         return
     try:
         db = store.connect(DATA)
@@ -232,6 +246,54 @@ def finish(step, status, data, **details):
         warning = "The run result could not be saved. Check free disk space."
         field = "message" if status == "error" else "warning"
         data[field] = (data.get(field, "") + " " + warning).strip()
+
+
+def recover(db):
+    for step, wid, task in records.unfinished_applies(db):
+        try:
+            rec = review.completed_branch(db, wid)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            continue
+        if rec:
+            with records.writing(db):
+                db.execute(
+                    """UPDATE items SET payload=json_set(payload,'$.status','Done','$.review.branch',?)
+                  WHERE kind='tasks' AND id=? AND json_extract(payload,'$.review.id')=?""",
+                    (rec["branch"], task, wid),
+                )
+                records.finish_apply(db, step, rec["tree"])
+    records.interrupt(db)
+
+
+def interruption(db, req, step):
+    if type(step) is not int:
+        raise ValueError("Unknown interrupted step.")
+    item = next((s for s in records.interruptions(db) if s["step"] == step), None)
+    if (
+        not item
+        or item["task"] != req.get("task")
+        or item["thread"] != req.get("thread")
+    ):
+        raise ValueError(
+            "No undecided interruption belongs to this task and conversation."
+        )
+    return item
+
+
+def decide(db, req):
+    step = req["step"]
+    choice = req["decision"]
+    if choice not in ("retry", "give up"):
+        raise ValueError("Choose Retry or Give up for an interrupted step.")
+    item = interruption(db, req, step)
+    if item["kind"] == "preview" and item["review"]:
+        payload = review.remove_preview(item["review"], keep_payload=choice == "retry")
+        if choice == "retry" and payload:
+            return {**payload, "retryStep": step}
+    elif choice == "retry" and item["kind"] != "preview":
+        return {"retryStep": step}
+    records.decide(db, step, choice)
+    return {}
 
 
 def request(req, db, send):
@@ -252,6 +314,7 @@ def request(req, db, send):
             "settings": cfg.model_dump(),
             "rev": rev,
             "workspace": store.workspace(db),
+            "interrupted": records.interruptions(db),
             "incremental": layout == 2,
             "loaded": runtime.loaded(),
             "runtimes": {
@@ -301,6 +364,8 @@ def request(req, db, send):
         return {"text": review.get_files(req["path"], req["files"])}
     if busy:
         raise ValueError("Finish the active run first.")
+    if op == "decide":
+        return decide(db, req)
     if op == "unload":
         agents.sessions.clear()
         runtime.stop()
@@ -308,7 +373,12 @@ def request(req, db, send):
     if op == "delete":
         agents.sessions.clear()
         notes = store.delete(db, req["order"], req["changed"], req["gone"])
-        return deleted(*notes, review.discard(store.reviews(db)))
+        return deleted(
+            *notes,
+            review.discard(
+                store.reviews(db) | {s["review"] for s in records.interruptions(db)}
+            ),
+        )
     if op == "forget":
         return deleted(*store.forget(db, req.get("days")))
     if op in ("generate", "compact"):
@@ -330,7 +400,17 @@ def request(req, db, send):
         if op == "test":
             stop.clear()
 
-        step = None if op in ("review", "withdraw") else begin(db, req, rev)
+        preview_id = uuid.uuid4().hex if op == "preview" else None
+        if op == "preview" and "retryStep" in req:
+            step, preview_id = records.retry_preview(
+                db, req["retryStep"], req["thread"], req.get("task")
+            )
+        else:
+            step = (
+                None
+                if op in ("review", "withdraw")
+                else begin(db, req, rev, preview_id)
+            )
 
         @awake()
         def perform():
@@ -340,7 +420,12 @@ def request(req, db, send):
                 if op == "probe":
                     result = agents.check(req["provider"])
                 elif op == "preview":
-                    result = review.preview(req["path"], req["patch"])
+                    source = (
+                        review.remove_preview(preview_id, keep_payload=True)
+                        if "retryStep" in req
+                        else req
+                    )
+                    result = review.preview(source["path"], source["patch"], preview_id)
                 else:
                     with closing(store.connect(DATA)) as checks:
                         result = review.change(
@@ -376,7 +461,7 @@ def main():
     guard_children()
     try:
         db = store.initdb()
-        records.interrupt(db)
+        recover(db)
     except (OSError, sqlite3.Error) as e:
         sys.exit(f"The conversation database could not be opened: {e}")
     except ValueError as e:
@@ -409,6 +494,7 @@ def main():
             except Exception as e:
                 send("error", message=str(e)[:800])
     finally:
+        closing_engine.set()
         stop.set()
         runtime.stop()
         if running:

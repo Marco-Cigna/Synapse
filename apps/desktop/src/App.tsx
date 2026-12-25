@@ -39,6 +39,7 @@ import {
   type Note,
   type Project,
   type Review,
+  type Interruption,
   type Settings,
   type Task,
   type Thread,
@@ -142,6 +143,7 @@ type Outgoing = {
   share?: boolean;
   /** A repeated message. The draft and the selected provider stay as they are. */
   again?: boolean;
+  retryStep?: number;
 };
 type Page =
   "Conversation" | "Tasks" | "Review" | "Agents" | "Usage" | "Settings";
@@ -150,6 +152,9 @@ function Desktop({ data }: { data: Init }) {
     [cfg, configure] = useState(data.settings),
     [rev, version] = useState(data.rev),
     [loaded, load] = useState(data.loaded);
+  const [pending, setPending] = useState(data.interrupted ?? []),
+    [deciding, setDeciding] = useState(false),
+    [retry, setRetry] = useState<Interruption>();
   const [page, go] = useState<Page>("Conversation"),
     [rail, collapse] = useState(() => window.innerWidth <= 950),
     [hidden, fold] = useState<Record<string, boolean>>({}),
@@ -299,6 +304,93 @@ function Desktop({ data }: { data: Init }) {
     if (task) {
       select(task.id);
       go("Review");
+    }
+  }
+  const interrupted =
+    retry && page === "Review"
+      ? undefined
+      : pending.find((item) =>
+          page === "Conversation"
+            ? item.thread === thread.id
+            : (page === "Tasks" || page === "Review") && item.task === task?.id,
+        );
+  useEffect(() => {
+    if (page !== "Review") setRetry(undefined);
+  }, [page]);
+  async function decide(item: Interruption, decision: "give up" | "retry") {
+    const owner = ws.tasks.find((t) => t.id === item.task);
+    const source = ws.threads.find((t) => t.id === item.thread);
+    setDeciding(true);
+    try {
+      const preview = await request("decide", {
+        step: item.step,
+        thread: item.thread,
+        task: item.task,
+        decision,
+      });
+      if (
+        decision === "give up" ||
+        item.kind === "answer" ||
+        item.kind === "preview"
+      )
+        setPending((items) => items.filter((s) => s.step !== item.step));
+      if (decision === "give up") {
+        if (owner?.status === "Interrupted")
+          taskEdit(owner, { status: "Queued" });
+        notify("Stopped. You can start new work.");
+        return;
+      }
+      if (item.kind === "answer" && source && owner) {
+        const prompt = [...source.messages]
+          .reverse()
+          .find((m) => m.role === "user");
+        await send({
+          thread: source,
+          task: owner,
+          provider: item.provider || owner.assignee,
+          text: prompt?.content || owner.brief,
+          share: prompt?.shared,
+          again: true,
+          retryStep: item.step,
+        });
+      } else if (item.kind === "preview") {
+        if (!preview.patch) {
+          if (owner) {
+            select(owner.id);
+            go("Tasks");
+          }
+          open("patch");
+          return;
+        }
+        await stored();
+        const { warning, ...result } = await request("preview", {
+          ...preview,
+          thread: item.thread,
+          task: item.task,
+        });
+        if (owner) {
+          taskEdit(owner, { review: result, status: "In review" });
+          select(owner.id);
+          go("Review");
+        } else
+          make(
+            {
+              title: thread.title,
+              brief: "Review proposed change",
+              assignee: provider,
+            },
+            result,
+          );
+        if (warning) notify(Error(warning));
+      } else if (owner && owner.review?.id === item.review) {
+        select(owner.id);
+        setRetry(item);
+        go("Review");
+      } else notify(Error("Open the original task to continue."));
+    } catch (e) {
+      notify(e as Error);
+    } finally {
+      setDeciding(false);
     }
   }
   function stop() {
@@ -535,6 +627,7 @@ function Desktop({ data }: { data: Init }) {
           rev,
           thread: tid,
           task: subject?.id,
+          retryStep: o.retryStep,
           project: o.thread.project,
           currentText:
             id === "claude" && cfg.cli[id].keepWarm && o.share
@@ -907,6 +1000,37 @@ function Desktop({ data }: { data: Init }) {
                   : " · unloaded")}
           </button>
         </header>
+        {interrupted && (
+          <section className="notice" aria-label="Interrupted work">
+            <p role="alert">
+              {
+                {
+                  answer: "Reply",
+                  preview: "Patch preview",
+                  check: (interrupted.suite || "Project") + " test",
+                  approve: "Patch approval",
+                  apply: "Branch creation",
+                }[interrupted.kind]
+              }{" "}
+              started {new Date(interrupted.started * 1000).toLocaleString()}{" "}
+              and was interrupted. Retry or give up?
+            </p>
+            <button
+              className="primary"
+              disabled={busy || deciding}
+              onClick={() => decide(interrupted, "retry")}
+            >
+              Retry
+            </button>{" "}
+            <button
+              className="soft"
+              disabled={busy || deciding}
+              onClick={() => decide(interrupted, "give up")}
+            >
+              Give up
+            </button>
+          </section>
+        )}
         {saveError && (
           <div role="alert" className="notice red">
             {saveError}
@@ -1010,7 +1134,15 @@ function Desktop({ data }: { data: Init }) {
         )}
         {page === "Review" && task?.review && (
           <ReviewView
-            key={task.review.id}
+            key={task.review.id + (retry?.step ?? "")}
+            retry={retry?.review === task.review.id ? retry : undefined}
+            endRetry={(started) => {
+              if (started)
+                setPending((items) =>
+                  items.filter((s) => s.step !== retry?.step),
+                );
+              setRetry(undefined);
+            }}
             stored={stored}
             task={task}
             save={(r) =>

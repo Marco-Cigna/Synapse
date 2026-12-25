@@ -94,6 +94,39 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(len(self.model.asked), int(local))
         self.assertEqual(self.engine.load.called, local)
 
+    def test_only_owner_can_decide_once(self):
+        save_task(self.db)
+        for kind, op in (
+            ("answer", "generate"),
+            ("preview", "preview"),
+            ("check", "test"),
+        ):
+            req = dict(thread="t", task="task", op=op, suite="python", provider="local")
+            step = worker.begin(self.db, req, 1)
+            choice = dict(
+                op="decide", thread="t", task="task", step=step, decision="give up"
+            )
+
+            def decide(**updates):
+                return worker.request({**choice, **updates}, self.db, None)
+
+            with self.assertRaises(ValueError):
+                decide()
+            records.interrupt(self.db)
+            for bad in (
+                dict(task="other"),
+                dict(thread="other"),
+                dict(decision="maybe"),
+                dict(step=True),
+            ):
+                with self.assertRaises(ValueError):
+                    decide(**bad)
+            self.assertEqual(decide(), {})
+            with self.assertRaises(ValueError):
+                decide(decision="retry")
+            records.finish_step(self.db, worker.begin(self.db, req, 1), "done")
+            self.assertEqual(records.interruptions(self.db), [])
+
     def test_run_ownership(self):
         key = "a" * 32
         save_task(self.db, "A1", "A", key)

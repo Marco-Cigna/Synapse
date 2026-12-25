@@ -185,16 +185,24 @@ def contents(project, folder, version, cancel=None):
         return run("write-tree")
 
 
-def preview(path, diff):
+def save_review(meta, rec):
+    temp = meta.with_suffix(".tmp")
+    temp.write_text(json.dumps(rec), encoding="utf8")
+    temp.replace(meta)
+
+
+def preview(path, diff, wid=None):
     root = repo(path)
     if len(diff) > 300000 or "\x00" in diff or "GIT binary patch" in diff:
         raise ValueError("Use a text patch under 300 KB.")
-    wid = uuid.uuid4().hex
+    wid = wid or uuid.uuid4().hex
     base = git(root, "rev-parse", "HEAD")
     folder = DATA / "worktrees" / wid
     folder.parent.mkdir(parents=True, exist_ok=True)
-    git(root, "worktree", "add", "--detach", str(folder), base)
+    meta = folder.with_suffix(".json")
+    save_review(meta, {"path": str(root), "patch": diff})
     try:
+        git(root, "worktree", "add", "--detach", str(folder), base)
         git(
             folder,
             "apply",
@@ -224,12 +232,54 @@ def preview(path, diff):
             "check": "Diff clean",
             "tested": False,
         }
-        (folder.parent / (wid + ".json")).write_text(json.dumps(rec), encoding="utf8")
+        save_review(meta, rec)
         return rec
     except Exception:
-        if folder.resolve().parent == (DATA / "worktrees").resolve():
-            git(root, "worktree", "remove", "--force", str(folder))
+        remove_preview(wid)
         raise
+
+
+def remove_preview(wid, *, keep_payload=False):
+    folder = DATA / "worktrees" / wid
+    meta = folder.with_suffix(".json")
+    if not meta.exists():
+        return {}
+    rec = json.loads(meta.read_text(encoding="utf8"))
+    if folder.exists():
+        try:
+            git(rec["path"], "worktree", "remove", "--force", str(folder))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if folder.exists() and folder.resolve().parent == folder.parent.resolve():
+                shutil.rmtree(folder, onexc=writable)
+    meta.with_suffix(".tmp").unlink(missing_ok=True)
+    if not keep_payload:
+        meta.unlink()
+    return {"path": rec["path"], "patch": rec["patch"]}
+
+
+def writable(remove, path, _):
+    os.chmod(path, stat.S_IWRITE)
+    remove(path)
+
+
+def completed_branch(db, wid):
+    meta = DATA / "worktrees" / (wid + ".json")
+    rec = json.loads(meta.read_text(encoding="utf8"))
+    branch = "synapse/" + wid[:12]
+    if (
+        rec["id"] != wid
+        or not records.approved(db, wid, "patch", rec["tree"])
+        or not records.passed(db, wid, rec["tree"])
+    ):
+        return None
+    actual = git(
+        rec["path"], "log", "-1", "--format=%T %P", "refs/heads/" + branch, "--"
+    )
+    if actual != rec["tree"] + " " + rec["base"]:
+        return None
+    rec["branch"] = branch
+    save_review(meta, rec)
+    return rec
 
 
 def verify(folder, rec, cancel=None):
@@ -291,14 +341,14 @@ def change(wid, action, suite="", cancel=None, *, db=None, version=None):
             raise ValueError("No Gradle wrapper")
         rec.pop("log", None)
         rec.update(tested=False, check=suite + " test failed or interrupted")
-        meta.write_text(json.dumps(rec), encoding="utf8")
+        save_review(meta, rec)
         try:
             run_tests(folder, rec, suite, suites[suite], cancel)
         except InterruptedError:
             rec["check"] = "Tests stopped"
         except subprocess.TimeoutExpired as e:
             rec["check"] = f"Tests reached the {e.timeout}-second time limit."
-            meta.write_text(json.dumps(rec), encoding="utf8")
+            save_review(meta, rec)
             raise TimeoutError(rec["check"]) from e
     elif action in ("approve", "apply", "review"):
         if rec.get("branch"):
@@ -308,7 +358,7 @@ def change(wid, action, suite="", cancel=None, *, db=None, version=None):
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             records.withdraw(db, wid, "patch")
             rec.update(tested=False, check="Worktree changed. Review a new patch.")
-            meta.write_text(json.dumps(rec), encoding="utf8")
+            save_review(meta, rec)
             raise ValueError(rec["check"]) from e
         tested = (
             rec["tested"] and db is not None and records.passed(db, wid, rec["tree"])
@@ -347,7 +397,7 @@ def change(wid, action, suite="", cancel=None, *, db=None, version=None):
         rec.update(branch=branch)
     else:
         raise ValueError("Unknown operation")
-    meta.write_text(json.dumps(rec), encoding="utf8")
+    save_review(meta, rec)
     return rec
 
 
@@ -355,10 +405,6 @@ def discard(kept):
     """Remove the patch, test output and worktree of every review no task uses.
 
     Branches that were already created stay in the project."""
-
-    def writable(remove, path, _):
-        os.chmod(path, stat.S_IWRITE)
-        remove(path)
 
     left = False
     for meta in (DATA / "worktrees").glob("*.json"):
