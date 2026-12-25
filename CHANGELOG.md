@@ -6,6 +6,7 @@ Not released yet.
 
 - A Windows installer that includes Python and llama.cpp.
 - Updates from inside the app, when you ask for them.
+- Fixed a problem that stopped changes being saved after restarting with a large conversation history.
 - Export and delete conversations, projects and usage records.
 - Your data stays when you update and when you go back to an older version.
 - CLI replies appear while they are written. **Keep warm** gets a CLI ready while you type.

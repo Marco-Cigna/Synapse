@@ -164,10 +164,14 @@ def request(req, db, send):
         return {}
     rev, cfg = current(db)
     if op == "init":
+        layout = db.execute(
+            "SELECT json_extract(payload, '$._layout') FROM workspace WHERE id=1"
+        ).fetchone()[0]
         return {
             "settings": cfg.model_dump(),
             "rev": rev,
             "workspace": store.workspace(db),
+            "incremental": layout == 2,
             "loaded": runtime.loaded(),
             "runtimes": {
                 name: {

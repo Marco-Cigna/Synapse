@@ -134,6 +134,7 @@ export type Workspace = {
   paused: boolean;
 };
 export type Init = {
+  incremental?: boolean;
   settings: Settings;
   workspace: Workspace;
   loaded: string;
