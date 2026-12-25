@@ -10,6 +10,8 @@ Not released yet.
 - Your data stays when you update and when you go back to an older version.
 - CLI replies appear while they are written. **Keep warm** gets a CLI ready while you type.
 - Plan limits of Codex, Claude Code and Antigravity on the Usage page.
+- Stop project tests from Review. Tests also stop when they reach the five-minute limit.
+- Review patches in projects with long file paths.
 - Everything works with the keyboard, in Windows contrast themes and at 200% scaling. Screen readers hear names, places and changes.
 - Ctrl+Plus and Ctrl+Minus change the size of the whole window.
 

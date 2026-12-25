@@ -240,6 +240,8 @@ def request(req, db, send):
     if op in ("probe", "preview", "test", "apply"):
         if op in ("test", "apply") and req.get("confirmed") != op:
             raise ValueError("Review confirmation required")
+        if op == "test":
+            stop.clear()
 
         def perform():
             try:
@@ -247,8 +249,13 @@ def request(req, db, send):
                     result = agents.check(req["provider"])
                 elif op == "preview":
                     result = review.preview(req["path"], req["patch"])
+                elif op == "test":
+                    result = review.change(req["review"], op, req.get("suite"), stop)
+                    if not result["tested"]:
+                        send("stopped", **result)
+                        return
                 else:
-                    result = review.change(req["review"], op, req.get("suite"))
+                    result = review.change(req["review"], op)
                 send("done", **result)
             except Exception as e:
                 send("error", message=str(e)[:800])

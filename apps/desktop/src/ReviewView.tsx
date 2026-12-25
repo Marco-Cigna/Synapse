@@ -12,6 +12,8 @@ import {
 import { request, type Note, type Task, type Review, native } from "./state";
 import { listbox } from "./Overlay";
 
+const runningSuites = new Map<string, string>();
+
 /** Start with the suite that suits the changed files. */
 const suiteFor = (patch: string) =>
   /^\+\+\+ .*\.py\s*$/m.test(patch)
@@ -34,9 +36,13 @@ export function ReviewView({
   notify: (s: Note) => void;
 }) {
   const r = task.review!,
-    [suite, setSuite] = useState(() => suiteFor(r.patch)),
+    [suite, setSuite] = useState(
+      () => runningSuites.get(r.id) ?? suiteFor(r.patch),
+    ),
     [confirm, setConfirm] = useState(""),
-    [busy, setBusy] = useState(false),
+    [submitting, setSubmitting] = useState(false),
+    testing = runningSuites.has(r.id),
+    busy = submitting || testing,
     [line, setLine] = useState(""),
     [note, setNote] = useState("");
   const rows = r.patch.split("\n"),
@@ -49,7 +55,8 @@ export function ReviewView({
   let idx = 0,
     entry = 0;
   async function operation() {
-    setBusy(true);
+    if (confirm === "test") runningSuites.set(r.id, suite);
+    setSubmitting(true);
     try {
       const data = await request(confirm, {
         confirmed: confirm,
@@ -64,11 +71,13 @@ export function ReviewView({
           ...r,
           tested: false,
           approved: false,
+          log: undefined,
           check: "Test failed or interrupted",
         });
       notify(e as Error);
     } finally {
-      setBusy(false);
+      if (confirm === "test") runningSuites.delete(r.id);
+      setSubmitting(false);
       setConfirm("");
     }
   }
@@ -151,18 +160,18 @@ export function ReviewView({
           Diff format checked
         </p>
         <p className="line">
-          {r.tested ? (
+          {r.tested && !testing ? (
             <CheckCircle2 className="mint" />
           ) : (
             <Circle className="amber" />
           )}
-          {r.tested
-            ? r.check
-            : r.check === "Diff clean"
+          {testing
+            ? "Running tests…"
+            : !r.tested && r.check === "Diff clean"
               ? "Tests pending"
               : r.check}
         </p>
-        {r.log && (
+        {r.log && !testing && (
           <details>
             <summary>Output</summary>
             <pre>{r.log}</pre>
@@ -172,6 +181,7 @@ export function ReviewView({
           <div className="line">
             <select
               aria-label="Test suite"
+              disabled={busy}
               value={suite}
               onChange={(e) => setSuite(e.target.value)}
             >
@@ -241,7 +251,16 @@ export function ReviewView({
             )}
           </>
         )}
-        {confirm && (
+        {testing && (
+          <button
+            autoFocus
+            className="primary full"
+            onClick={() => request("cancel").catch(notify)}
+          >
+            Stop
+          </button>
+        )}
+        {confirm && !testing && (
           <div className="notice">
             <ShieldCheck />
             <p>

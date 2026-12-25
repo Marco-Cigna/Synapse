@@ -191,6 +191,33 @@ class EngineTests(unittest.TestCase):
 
     diff = "--- a/example.py\n+++ b/example.py\n@@ -1 +1 @@\n-value = 0\n+value = 2\n"
 
+    def test_review_long_paths(self):
+        repo = self.init_repo()
+        review.git(repo, "config", "core.longpaths", "false")
+        config = repo / ".git" / "config"
+        before = config.read_bytes()
+        name = Path(*(["nested-folder"] * 9), "note.txt")
+        (repo / name).parent.mkdir(parents=True)
+        (repo / name).write_bytes(b"one\n")
+        review.git(repo, "add", ".")
+        review.git(repo, "commit", "-qm", "nested file")
+        data = self.root / ("data" * 25)
+        diff = f"--- a/{name.as_posix()}\n+++ b/{name.as_posix()}\n@@ -1 +1 @@\n-one\n+two\n"
+        with patch.object(review, "DATA", data):
+            key = review.preview(str(repo), self.diff + diff)["id"]
+            folder = data / "worktrees" / key
+            self.assertGreater(len(str(folder / name)), 260)
+            self.assertTrue(review.change(key, "test", "python")["tested"])
+            branch = review.change(key, "apply")["branch"]
+            self.assertEqual(
+                review.git(repo, "show", f"{branch}:{name.as_posix()}"), "two"
+            )
+            self.assertIsNone(review.discard(set()))
+            self.assertFalse(folder.exists())
+            self.assertNotIn(key, review.git(repo, "worktree", "list"))
+        self.assertEqual((repo / name).read_bytes(), b"one\n")
+        self.assertEqual(config.read_bytes(), before)
+
     def test_review(self):
         repo = self.init_repo()
         self.assertIn("value = 0", review.get_files(str(repo), ["example.py"]))

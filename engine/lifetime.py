@@ -1,26 +1,32 @@
-"""Keep this 64-bit Windows worker and its subprocesses in one job on exit."""
+"""End Windows process trees when their owner exits or closes its job."""
 
+from contextlib import contextmanager
 import ctypes
 import struct
+import subprocess
 from ctypes import wintypes as win
 
+CREATE_SUSPENDED = 0x00000004
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.CreateJobObjectW.restype = win.HANDLE
+kernel.CreateJobObjectW.argtypes = [win.LPVOID, win.LPCWSTR]
+kernel.SetInformationJobObject.argtypes = [
+    win.HANDLE,
+    ctypes.c_int,
+    win.LPVOID,
+    win.DWORD,
+]
+kernel.AssignProcessToJobObject.argtypes = [win.HANDLE, win.HANDLE]
+kernel.GetCurrentProcess.restype = win.HANDLE
+kernel.CloseHandle.argtypes = [win.HANDLE]
+resume = ctypes.WinDLL("ntdll").NtResumeProcess
+resume.argtypes = [win.HANDLE]
+resume.restype = win.LONG
 
-def guard_children():
-    # This worker owns the sole, non-inheritable handle. A crash or forced exit
-    # closes it too, including when a compiler or server is still running.
+
+def guard(process):
     if ctypes.sizeof(ctypes.c_void_p) != 8:
         raise RuntimeError("Synapse needs 64-bit Python.")
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateJobObjectW.restype = win.HANDLE
-    kernel.CreateJobObjectW.argtypes = [win.LPVOID, win.LPCWSTR]
-    kernel.SetInformationJobObject.argtypes = [
-        win.HANDLE,
-        ctypes.c_int,
-        win.LPVOID,
-        win.DWORD,
-    ]
-    kernel.AssignProcessToJobObject.argtypes = [win.HANDLE, win.HANDLE]
-    kernel.GetCurrentProcess.restype = win.HANDLE
     job = kernel.CreateJobObjectW(None, None)
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -29,6 +35,31 @@ def guard_children():
     struct.pack_into("<I", info, 16, 0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     if not kernel.SetInformationJobObject(
         job, 9, info, len(info)
-    ) or not kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()):
-        raise ctypes.WinError(ctypes.get_last_error())
+    ) or not kernel.AssignProcessToJobObject(job, process):
+        error = ctypes.WinError(ctypes.get_last_error())
+        kernel.CloseHandle(job)
+        raise error
     return job
+
+
+def guard_children():
+    # The worker keeps the sole, non-inheritable handle until it exits.
+    return guard(kernel.GetCurrentProcess())
+
+
+@contextmanager
+def guarded_process(args, **options):
+    # A wrapper can start children and exit before we assign it to the job.
+    flags = subprocess.CREATE_NO_WINDOW | CREATE_SUSPENDED
+    with subprocess.Popen(args, creationflags=flags, **options) as process:
+        try:
+            job = guard(process._handle)
+        except BaseException:
+            process.kill()
+            raise
+        try:
+            if resume(process._handle) < 0:
+                raise OSError("Could not start the command.")
+            yield process
+        finally:
+            kernel.CloseHandle(job)

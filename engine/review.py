@@ -1,33 +1,61 @@
 """Detached patch previews. Only an explicit apply creates a new local branch."""
 
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryFile
 import os, shutil, stat, sys, time, json, re, subprocess, uuid
 from profiles import DATA
 from inference import cleanenv
+from lifetime import guarded_process
+
+TEST_TIMEOUT = 300
 
 
-def command(cwd, args, stdin=None, timeout=60):
-    r = subprocess.run(
-        args,
-        cwd=cwd,
-        env=cleanenv(),
-        input=stdin or b"",
-        capture_output=True,
-        timeout=timeout,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    if r.returncode:
+def check_stop(cancel):
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError("Tests stopped")
+
+
+def command(cwd, args, stdin=None, timeout=60, cancel=None):
+    check_stop(cancel)
+    deadline = time.monotonic() + timeout
+    with TemporaryFile() if stdin else nullcontext(subprocess.DEVNULL) as source:
+        if stdin:
+            source.write(stdin)
+            source.seek(0)
+        with guarded_process(
+            args,
+            cwd=cwd,
+            env=cleanenv(),
+            stdin=source,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as process:
+            while True:
+                check_stop(cancel)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                try:
+                    stdout, stderr = process.communicate(
+                        timeout=min(remaining, 0.1) if cancel is not None else remaining
+                    )
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+    check_stop(cancel)
+    if process.returncode:
         raise ValueError(
-            (r.stderr or r.stdout).decode(errors="replace")[-800:] or "Command failed"
+            (stderr or stdout).decode(errors="replace")[-800:] or "Command failed"
         )
     return (
-        (r.stdout + (r.stderr if args[0] != "git" else b""))
+        (stdout + (stderr if args[0] != "git" else b""))
         .decode(errors="replace")
         .rstrip("\r\n")
     )
 
 
-def git(cwd, *args, stdin=None):
+def git(cwd, *args, stdin=None, cancel=None):
     return command(
         cwd,
         [
@@ -37,10 +65,13 @@ def git(cwd, *args, stdin=None):
             "-c",
             "core.fsmonitor=false",
             "-c",
+            "core.longpaths=true",
+            "-c",
             "diff.external=",
             *args,
         ],
         stdin,
+        cancel=cancel,
     )
 
 
@@ -86,11 +117,11 @@ def get_files(path, files):
     return out
 
 
-def tree(folder):
-    git(folder, "diff", "--quiet")
-    if git(folder, "ls-files", "--others", "--exclude-standard"):
+def tree(folder, cancel=None):
+    git(folder, "diff", "--quiet", cancel=cancel)
+    if git(folder, "ls-files", "--others", "--exclude-standard", cancel=cancel):
         raise ValueError("Unexpected untracked files in worktree.")
-    return git(folder, "write-tree")
+    return git(folder, "write-tree", cancel=cancel)
 
 
 def preview(path, diff):
@@ -132,7 +163,33 @@ def preview(path, diff):
         raise
 
 
-def change(wid, action, suite=""):
+def verify(folder, rec, cancel=None):
+    if (
+        git(folder, "rev-parse", "HEAD", cancel=cancel) != rec["base"]
+        or tree(folder, cancel) != rec["tree"]
+    ):
+        raise ValueError("Worktree has changed. Review the new patch.")
+
+
+def run_tests(folder, rec, suite, args, cancel):
+    verify(folder, rec, cancel)
+    start = time.monotonic()
+    out = command(folder, args, timeout=TEST_TIMEOUT, cancel=cancel)
+    count = re.search(r"Ran (\d+) tests? in ", out) if suite == "python" else None
+    if suite == "python" and (not count or int(count[1]) < 1):
+        raise ValueError("No Python tests discovered")
+    result = (
+        f"{count[1]} test{'s' if int(count[1]) != 1 else ''} passed"
+        if count
+        else suite + " exited 0"
+    ) + f" · {time.monotonic() - start:.1f} s"
+    if tree(folder, cancel) != rec["tree"]:
+        raise ValueError("Tests changed files. Inspect the worktree first.")
+    check_stop(cancel)
+    rec.update(tested=True, check=result, log=out[-2000:])
+
+
+def change(wid, action, suite="", cancel=None):
     if not re.fullmatch("[a-f0-9]{32}", wid):
         raise ValueError("Unknown review")
     folder = DATA / "worktrees" / wid
@@ -140,8 +197,6 @@ def change(wid, action, suite=""):
     rec = json.loads(meta.read_text(encoding="utf8"))
     if rec.get("branch"):
         raise ValueError("Branch already created")
-    if git(folder, "rev-parse", "HEAD") != rec["base"] or tree(folder) != rec["tree"]:
-        raise ValueError("Worktree has changed. Review the new patch.")
     if action == "test":
         suites = {
             "gradle": [str(folder / "gradlew.bat"), "--no-daemon", "test"],
@@ -152,22 +207,19 @@ def change(wid, action, suite=""):
             raise ValueError("Unknown suite")
         if suite == "gradle" and not (folder / "gradlew.bat").is_file():
             raise ValueError("No Gradle wrapper")
+        rec.pop("log", None)
         rec.update(tested=False, check=suite + " test failed or interrupted")
         meta.write_text(json.dumps(rec), encoding="utf8")
-        start = time.monotonic()
-        out = command(folder, suites[suite], timeout=300)
-        count = re.search(r"Ran (\d+) tests? in ", out) if suite == "python" else None
-        if suite == "python" and (not count or int(count[1]) < 1):
-            raise ValueError("No Python tests discovered")
-        result = (
-            f"{count[1]} test{'s' if int(count[1]) != 1 else ''} passed"
-            if count
-            else suite + " exited 0"
-        ) + f" · {time.monotonic() - start:.1f} s"
-        if tree(folder) != rec["tree"]:
-            raise ValueError("Tests changed files. Inspect the worktree first.")
-        rec.update(tested=True, check=result, log=out[-2000:])
+        try:
+            run_tests(folder, rec, suite, suites[suite], cancel)
+        except InterruptedError:
+            rec["check"] = "Tests stopped"
+        except subprocess.TimeoutExpired as e:
+            rec["check"] = f"Tests reached the {e.timeout}-second time limit."
+            meta.write_text(json.dumps(rec), encoding="utf8")
+            raise TimeoutError(rec["check"]) from e
     elif action == "apply":
+        verify(folder, rec)
         if not rec["tested"]:
             raise ValueError("A successful test run is required.")
         branch = "synapse/" + wid[:12]
