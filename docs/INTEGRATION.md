@@ -15,6 +15,8 @@ Engine (Python, LangChain, LangGraph)
 
 The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
 
+While answering, compacting a conversation, checking a CLI or previewing, testing or applying a patch, the engine asks Windows to keep the PC awake. The screen can still turn off. Windows may limit the request on battery, and you can still put the PC to sleep. The request ends with the work, even if a model or CLI stays loaded.
+
 Every message and task runs through [one LangGraph workflow](../engine/workflow.py). The provider shown beside the message box sets its path, so no extra model call is needed to choose one. A local request first fits the conversation into the window, then answers. A CLI request goes to that CLI and nothing else. If a request fails, Synapse shows the error. It never repeats the request or switches to another provider.
 
 ## Settings

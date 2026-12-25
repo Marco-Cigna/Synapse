@@ -17,6 +17,7 @@ for key in list(os.environ):
         os.environ.pop(key, None)
 from profiles import DATA, RUNTIMES, Settings, Event, current, stored, update
 from inference import Runtime
+from lifetime import awake, guard_children
 import agents, quota, review, store, usage, workflow
 from pydantic import ValidationError
 
@@ -71,6 +72,7 @@ def scope_of(req):
         return (*keys, req.get("rev"))
 
 
+@awake()
 def generate(req, cfg, send):
     began = time.perf_counter()
     # The runner fills stats as it goes, so a stopped or failed turn still counts.
@@ -247,6 +249,7 @@ def request(req, db, send):
         if op == "test":
             stop.clear()
 
+        @awake()
         def perform():
             try:
                 if op == "probe":
@@ -271,8 +274,6 @@ def request(req, db, send):
 
 
 def main():
-    from lifetime import guard_children
-
     guard_children()
     try:
         db = store.initdb()

@@ -3,9 +3,9 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
-import agents, profiles, review, store, worker
+import agents, lifetime, profiles, review, store, worker
 
 
 class EngineTests(unittest.TestCase):
@@ -19,6 +19,60 @@ class EngineTests(unittest.TestCase):
 
     def call(self, op, **args):
         return worker.request({"op": op, **args}, self.db, lambda *a, **kw: None)
+
+    def test_windows_accepts_sleep_request(self):
+        with lifetime.awake() as previous:
+            self.assertTrue(previous)
+
+    def test_sleep_request_ends_with_work(self):
+        with (
+            patch.object(
+                lifetime.kernel,
+                "SetThreadExecutionState",
+                return_value=lifetime.ES_CONTINUOUS,
+            ) as state,
+            patch.object(worker.workflow, "graph"),
+            patch.object(agents, "check", return_value={}),
+            patch.object(review, "preview", side_effect=ValueError("bad patch")),
+            patch.object(review, "change") as change,
+            patch.object(agents, "prepare"),
+            patch.object(worker.runtime, "loaded", return_value="model"),
+        ):
+            self.call("prepare", rev=1)
+            self.call("status")
+            state.assert_not_called()
+            for op, outcome in [
+                ("generate", "done"),
+                ("compact", "done"),
+                ("probe", "done"),
+                ("preview", "error"),
+                ("test", "stopped"),
+                ("test", "done"),
+                ("apply", "done"),
+            ]:
+                with self.subTest(op=op, outcome=outcome):
+                    change.return_value = {"tested": outcome != "stopped"}
+                    send = Mock()
+                    req = {
+                        "op": op,
+                        "rev": 1,
+                        "confirmed": op,
+                        "review": "r",
+                        "path": ".",
+                        "patch": "",
+                        "provider": "local",
+                        "messages": [{"role": "user", "content": "hello"}],
+                    }
+                    worker.request(req, self.db, send)
+                    worker.running.join(5)
+                    self.assertEqual(send.call_args.args[0], outcome)
+                    self.assertEqual(
+                        state.call_args_list, [call(0x80000001), call(0x80000000)]
+                    )
+                    state.reset_mock()
+            with self.assertRaises(RuntimeError), lifetime.awake():
+                raise RuntimeError()
+            self.assertEqual(state.call_args_list, [call(0x80000001), call(0x80000000)])
 
     def test_config(self):
         data = self.cfg.model_dump()

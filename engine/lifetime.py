@@ -1,4 +1,4 @@
-"""End Windows process trees when their owner exits or closes its job."""
+"""Manage Windows process trees and sleep requests."""
 
 from contextlib import contextmanager
 import ctypes
@@ -8,6 +8,11 @@ from ctypes import wintypes as win
 
 CREATE_SUSPENDED = 0x00000004
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+RUN_STATE = ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+kernel.SetThreadExecutionState.argtypes = [win.DWORD]
+kernel.SetThreadExecutionState.restype = win.DWORD
 kernel.CreateJobObjectW.restype = win.HANDLE
 kernel.CreateJobObjectW.argtypes = [win.LPVOID, win.LPCWSTR]
 kernel.SetInformationJobObject.argtypes = [
@@ -22,6 +27,16 @@ kernel.CloseHandle.argtypes = [win.HANDLE]
 resume = ctypes.WinDLL("ntdll").NtResumeProcess
 resume.argtypes = [win.HANDLE]
 resume.restype = win.LONG
+
+
+@contextmanager
+def awake():
+    previous = kernel.SetThreadExecutionState(RUN_STATE)
+    try:
+        yield previous
+    finally:
+        if previous:
+            kernel.SetThreadExecutionState(ES_CONTINUOUS | previous)
 
 
 def guard(process):

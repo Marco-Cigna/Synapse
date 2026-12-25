@@ -4,6 +4,7 @@
 
 Not released yet.
 
+- Synapse asks Windows to stay awake during replies, compaction and project checks. The screen can still turn off.
 - A Windows installer that includes Python and llama.cpp.
 - Updates from inside the app, when you ask for them.
 - Fixed a problem that stopped changes being saved after restarting with a large conversation history.
