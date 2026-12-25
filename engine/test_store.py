@@ -8,17 +8,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
-import profiles, review, store, usage, worker
+import profiles, records, review, store, usage, worker
 
 ENGINE = Path(__file__).resolve().parent
 RELEASE = (ENGINE / "test_release_0_1.sql").read_text("utf8")
 NONE = {kind: [] for kind in store.COLLECTIONS}
+LATEST = max(store.STEPS)
 
 
 class StoreTests(unittest.TestCase):
@@ -48,12 +50,27 @@ class StoreTests(unittest.TestCase):
         files = [p for p in self.root.rglob("*") if p.is_file()]
         return b"".join(p.read_bytes() for p in files)
 
-
-class VersionTests(StoreTests):
-    def step(self, *statements, number=101):
+    def step(self, *statements, number=LATEST + 1):
         steps = {**store.STEPS, number: statements}
         return patch.object(store, "STEPS", steps)
 
+    def before_records(self):
+        """The version that knew nothing about run records."""
+        return patch.object(store, "STEPS", {100: store.STEPS[100]})
+
+    def record(self, db, thread, goal, task=None):
+        """A run with a passed check and an approval. Returns its review."""
+        key, tree = uuid.uuid4().hex, "a" * 40
+        run = records.start_run(db, thread, task=task, goal=goal)
+        step = records.start_step(db, run, "preview")
+        records.finish_step(db, step, "done", review=key, tree=tree)
+        step = records.start_step(db, run, "check", review=key, tree=tree)
+        records.finish_step(db, step, "done", result={"tests": 1})
+        records.approve(db, key, "patch", tree)
+        return key
+
+
+class VersionTests(StoreTests):
     def test_a_0_1_database_is_copied_then_brought_up_to_date(self):
         db = self.open()
         state = self.ask("init", db)
@@ -62,7 +79,7 @@ class VersionTests(StoreTests):
         self.assertEqual(state["workspace"]["tasks"][0]["title"], "Compare teas")
         self.assertEqual(state["settings"]["instructions"], "Answer briefly.")
         self.assertFalse(state["settings"]["cli"]["codex"]["keepWarm"])
-        self.assertEqual((self.version(), self.version(store.PREVIOUS)), (100, 0))
+        self.assertEqual((self.version(), self.version(store.PREVIOUS)), (LATEST, 0))
         copy = self.root / store.PREVIOUS
         copy.write_bytes(b"kept")
         self.open()
@@ -89,9 +106,11 @@ class VersionTests(StoreTests):
 
     def test_an_older_synapse_opens_a_newer_version_of_the_same_format(self):
         tables = "usage", "limits", "items", "profiles", "workspace"
+        tables += "runs", "steps", "approvals"
         with self.step(*(f"ALTER TABLE {t} ADD COLUMN note TEXT" for t in tables)):
             self.open().close()
-        self.assertEqual((self.version(), self.version(store.PREVIOUS)), (101, 0))
+        newer = LATEST + 1, 0
+        self.assertEqual((self.version(), self.version(store.PREVIOUS)), newer)
         db = self.open()
         state = self.ask("init", db)
         self.assertEqual(len(state["workspace"]["threads"]), 2)
@@ -104,7 +123,38 @@ class VersionTests(StoreTests):
         new = {**state["workspace"]["threads"][0], "title": "Renamed"}
         self.ask("save", db, order=order, changed={**NONE, "threads": [new]})
         self.assertIn(new, store.workspace(db)["threads"])
+        key = self.record(db, "t1", "Compare teas.")
+        (run,) = records.history(db, review=key)["runs"]
+        self.assertEqual((run["note"], len(run["steps"])), (None, 2))
+        self.assertEqual(self.version(), LATEST + 1)
+
+    def test_run_records_are_only_added(self):
+        with self.before_records():
+            db = self.open()
+            before = set(db.iterdump())
+        db = self.open()
+        self.assertEqual((self.version(), self.version(store.PREVIOUS)), (101, 100))
+        self.assertLessEqual(before, set(db.iterdump()))
+        for statement in store.STEPS[101]:
+            self.assertTrue(statement.startswith("CREATE "), statement)
+
+    def test_the_version_before_run_records_keeps_them(self):
+        db = self.open()
+        self.record(db, "t1", "Compare teas.", "KIT-1-0000")
+        whole = records.history(db, threads=["t1"])
+        db.close()
+        with self.before_records():
+            db = self.open()
+            state = self.ask("init", db)["workspace"]
+            order = {k: [x["id"] for x in state[k]] for k in NONE}
+            order.update(current="t2", paused=True)
+            new = {**state["threads"][0], "title": "Renamed"}
+            self.ask("save", db, order=order, changed={**NONE, "threads": [new]})
+            db.close()
+        db = self.open()
         self.assertEqual(self.version(), 101)
+        self.assertIn(new, store.workspace(db)["threads"])
+        self.assertEqual(records.history(db, threads=["t1"]), whole)
 
     def test_a_newer_format_is_refused_and_the_copy_still_opens(self):
         self.open().close()
@@ -218,6 +268,65 @@ class DeleteTests(StoreTests):
             left = store.workspace(old)
         self.assertEqual([t["id"] for t in left["threads"]], ["t2"])
         self.assertEqual((left["current"], left["tasks"]), ("t2", []))
+
+    goal = "Compare every tea in the cupboard. "
+
+    def two_runs(self, task=None):
+        """One with a goal that fills several pages, and one that stays."""
+        db = self.open()
+        self.record(db, "t1", self.goal * 500, task)
+        self.record(db, "t2", "Weigh the bag.")
+        self.assertIn(self.goal.encode(), self.text())
+        return db
+
+    def assert_one_run_is_left(self, db):
+        self.assertNotIn(self.goal.encode(), self.text())
+        left = [
+            db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in ("runs", "steps", "approvals")
+        ]
+        self.assertEqual(left, [1, 2, 1])
+        found = records.history(db, threads=["t2"])
+        self.assertEqual([r["goal"] for r in found["runs"]], ["Weigh the bag."])
+        self.assertEqual(len(found["approvals"]), 1)
+
+    def test_a_goal_goes_with_its_project_and_the_older_copy_stays(self):
+        db = self.two_runs()
+        records.approve(db, "p1", "brief", "b" * 64)
+        gone = {"projects": ["p1"], "threads": ["t1"], "tasks": ["KIT-1-0000"]}
+        done = self.ask("delete", db, **self.order(db, **gone))
+        self.assertEqual(done, {"warning": None})
+        self.assert_one_run_is_left(db)
+        self.assertEqual(self.version(store.PREVIOUS), 0)
+        with closing(sqlite3.connect(self.root / store.PREVIOUS)) as copy:
+            tables = copy.execute("SELECT name FROM sqlite_master").fetchall()
+            self.assertFalse({("runs",), ("steps",), ("approvals",)} & set(tables))
+            self.assertEqual(
+                [t["id"] for t in store.workspace(copy)["threads"]], ["t2"]
+            )
+
+    def test_a_goal_goes_from_a_copy_that_already_has_run_records(self):
+        self.two_runs("KIT-1-0000").close()
+        with self.step("ALTER TABLE usage ADD COLUMN note TEXT"):
+            self.open().close()
+        self.assertEqual(self.version(store.PREVIOUS), LATEST)
+        db = self.open()
+        gone = {"threads": ["t1"], "tasks": ["KIT-1-0000"]}
+        done = self.ask("delete", db, **self.order(db, **gone))
+        self.assertEqual(done, {"warning": None})
+        self.assert_one_run_is_left(db)
+        with closing(sqlite3.connect(self.root / store.PREVIOUS)) as copy:
+            self.assert_one_run_is_left(copy)
+
+    def test_an_older_synapse_deletes_the_goal_as_well(self):
+        self.two_runs("KIT-1-0000").close()
+        with self.before_records():
+            db = self.open()
+            done = self.ask("delete", db, **self.order(db, tasks=["KIT-1-0000"]))
+            self.assertEqual(done, {"warning": None})
+            self.assertNotIn(b"Compare teas", self.text())
+            db.close()
+        self.assert_one_run_is_left(self.open())
 
     def test_a_task_forgets_the_deleted_conversation_it_came_from(self):
         with closing(sqlite3.connect(self.root / store.NAME)) as raw, raw:
@@ -354,6 +463,16 @@ class DeleteTests(StoreTests):
         self.assertEqual(count(), [0, 0])
         self.assertEqual(len(store.workspace(db)["threads"]), 2)
 
+    def test_clearing_usage_gives_a_run_no_budget_back(self):
+        db = self.open()
+        run = records.start_run(db, "t1", limits={"tokens": 100})
+        step = records.start_step(db, run, "answer", reserved={"output": 90})
+        records.finish_step(db, step, "done", reported={"input": 52, "output": 8})
+        whole = records.history(db, threads=["t1"])
+        self.ask("forget", db, days=0)
+        self.assertEqual(self.ask("usage", db, thread="t1")["requests"], 0)
+        self.assertEqual(records.history(db, threads=["t1"]), whole)
+
     def test_too_little_disk_space_is_reported_after_the_rows_are_gone(self):
         db = self.open()
         full = Mock(wraps=db)
@@ -383,13 +502,34 @@ class ExportTests(StoreTests):
         self.assertNotIn("Packing", text)
 
     def test_json_holds_everything_that_is_stored(self):
+        db = self.open()
+        kept = self.record(db, "t1", "Compare teas.", "KIT-1-0000")
+        self.record(db, "t2", "Weigh the bag.")
+        records.approve(db, "p1", "brief", "b" * 64)
         data = json.loads(self.save("Kitchen.json", "projects", "p1"))
         self.assertEqual((data["format"], data["version"]), ("synapse.export", 1))
         whole = store.workspace(self.open())
         self.assertEqual(data["threads"], [whole["threads"][1]])
         self.assertEqual(data["tasks"], whole["tasks"])
         self.assertEqual(data["projects"], [whole["projects"][0]])
+        found = records.history(db, task="KIT-1-0000")
+        self.assertEqual(data["runs"], found["runs"])
+        self.assertEqual([r["goal"] for r in data["runs"]], ["Compare teas."])
+        self.assertEqual([a["subject"] for a in data["approvals"]], [kept, "p1"])
         self.assertEqual(json.loads(self.save("Tea.json", "threads", "t1")), data)
+
+    def test_an_approval_is_exported_before_there_is_a_run(self):
+        db = self.open()
+        other = {"id": "TRA-1-0000", "thread": "t2"}
+        with db:
+            row = other["id"], json.dumps(other)
+            db.execute("INSERT INTO items VALUES('tasks',?,?)", row)
+        for subject in ("KIT-1-0000", "t1", "TRA-1-0000", "t2", "p2"):
+            records.approve(db, subject, "brief", "b" * 64)
+        for kind, key in (("projects", "p1"), ("threads", "t1")):
+            data = json.loads(self.save("Tea.json", kind, key))
+            found = [a["subject"] for a in data["approvals"]]
+            self.assertEqual((found, data["runs"]), (["KIT-1-0000", "t1"], []))
 
     def test_usage_as_a_table(self):
         row = dict(provider="codex", model="=2+2", cloud=True, kind="generate")

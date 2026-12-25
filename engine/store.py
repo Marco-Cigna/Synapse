@@ -10,6 +10,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+import records
 import usage
 from profiles import DATA, Settings, payload
 
@@ -30,14 +31,21 @@ STEPS = {
         "INSERT OR IGNORE INTO workspace(id,payload) VALUES(1,'{}')",
         *usage.TABLES,
     ),
+    101: records.TABLES,
 }
+
+
+def connect(folder=DATA):
+    """Another connection to a database that is up to date. Each thread needs its own."""
+    db = sqlite3.connect(folder / NAME, timeout=5)
+    db.execute("PRAGMA secure_delete=ON")
+    return db
 
 
 def initdb(folder=DATA):
     folder.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(folder / NAME, timeout=5)
+    db = connect(folder)
     try:
-        db.execute("PRAGMA secure_delete=ON")
         upgrade(db)
         if not db.execute("SELECT 1 FROM profiles").fetchone():
             with db:
@@ -286,6 +294,9 @@ def export(db, kind, key, path):
         }
         if not found.get(kind):
             raise ValueError("Nothing to export")
+        ids = {k: [x["id"] for x in found[k]] for k in COLLECTIONS}
+        others = ids["projects"] + ids["tasks"]
+        found.update(records.history(db, threads=ids["threads"], subjects=others))
     if form == ".csv":
         text = io.StringIO()
         sheet = csv.DictWriter(text, usage.FIELDS, lineterminator="\n")

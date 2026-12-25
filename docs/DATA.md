@@ -6,7 +6,7 @@ Everything Synapse stores is in one folder on your PC, `%LOCALAPPDATA%\app.synap
 
 | In the folder | Contents |
 |---|---|
-| `synapse.sqlite` | Conversations, notes, projects, tasks, settings and token counts |
+| `synapse.sqlite` | Conversations, notes, projects, tasks and their runs, settings and token counts |
 | `synapse.previous.sqlite` | The same, from before the last update that changed the database |
 | `worktrees` | For each patch review: the patch, its test output and a copy of the project |
 
@@ -17,16 +17,18 @@ Open **Export or delete** from the menu beside a conversation, from **Project de
 | Format | Contents |
 |---|---|
 | Markdown | The messages, with the author and any recorded timestamp |
-| JSON | Everything stored about the conversation or project, including notes, tasks, reviews and folder paths |
+| JSON | Everything stored about the conversation or project, including notes, tasks, task runs, approvals, reviews and folder paths |
 | CSV, for usage | One row per request: time in UTC, provider, model, status, token counts, cost and duration |
 
-Exports are plain files, so look through them before you share them. A JSON export has `"format": "synapse.export"` and a `version`, then `projects`, `threads` and `tasks`, or `usage`.
+Exports are plain files, so look through them before you share them. A JSON export has `"format": "synapse.export"` and a `version`, then `projects`, `threads`, `tasks`, `runs` and `approvals`, or `usage`.
 
 ## Delete
 
-Deleting a conversation removes its messages, notes, tasks and patch reviews. Deleting a project does this for everything in it. Usage records are deleted by age or all at once. None of it can be undone.
+Deleting a conversation removes its messages, notes, tasks, task runs, approvals and patch reviews. Deleting a project does this for everything in it. Usage records are deleted by age or all at once. None of it can be undone.
 
 Clearing Usage removes its records and exports made afterwards omit them. Figures saved beside replies remain in conversation exports until you delete the conversation.
+
+A task run keeps its own token counts and times, because its limits are measured against them. Clearing Usage does not give a run its budget back. The counts go when you delete the conversation.
 
 Synapse attempts to clear deleted content from the current and previous databases. Check any warnings about incomplete cleanup. Other copies can survive, including:
 
@@ -67,3 +69,11 @@ For contributors. The steps that build and update the database are in [store.py]
 | A new allowed value, or a new meaning for something stored | Add a step that starts the next hundred |
 
 A step runs once, in a transaction with the ones before it, and is never edited after a release. Run `python tools/rollback.py` before you open a pull request.
+
+### Task runs
+
+Only [records.py](../engine/records.py) writes task runs, their steps and approvals. In another thread, open the database with `store.connect`, because a plain connection can leave deleted text in the file.
+
+- **The goal is the only text.** Everything else is an ID, a hash, a number, a known word or the type of an error. Replies, prompts, test output, error messages, environment values and the session IDs of a provider do not belong here.
+- **A new word needs no step, unlike in the table above.** An older version lists a kind or status it does not know and never acts on it. Do not give a known word a new meaning. An older version would take a stored `check` that only installs packages for a passed test.
+- **Runs go with their conversation or task.** Triggers on `items` do this, so it also works when an older version deletes something. A run cannot start before its conversation is stored, because nothing would delete it. A step that moves conversations out of `items` has to replace the triggers first, or it deletes every run.
