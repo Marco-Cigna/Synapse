@@ -1,0 +1,10 @@
+dist/
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+.openai/
+package-lock.json
+scripts/prepare-sites-build.mjs
+tests/sites-worker.test.mjs
+worker/index.js
+*.md
