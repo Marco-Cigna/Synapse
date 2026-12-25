@@ -1,4 +1,4 @@
-"""Check that this version and earlier releases can open each other's data.
+"""Check upgrades and restoring a copy after a format change.
 
     python tools/rollback.py [commit or tag ...]
 
@@ -8,6 +8,8 @@ data folder, and no prompt is sent."""
 import io
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -84,6 +86,28 @@ def visit(folder, config, name, seen):
         ask("settings", rev=state["rev"], settings=settings)
 
 
+def refused(folder, config, file):
+    before = file.read_bytes()
+    result = subprocess.run(
+        [sys.executable, "-I", "-u", "-X", "utf8", folder / "worker.py"],
+        env={**os.environ, "SYNAPSE_CONFIG": str(config)},
+        input='{"id":"init","op":"init"}\n',
+        capture_output=True,
+        encoding="utf8",
+        timeout=20,
+    )
+    assert result.returncode and "newer version" in result.stderr, result.stderr
+    assert "synapse.previous.sqlite" in result.stderr, result.stderr
+    assert file.read_bytes() == before, "An older version changed the database"
+
+
+def version(file):
+    with sqlite3.connect(file) as db:
+        number = db.execute("PRAGMA user_version").fetchone()[0]
+    db.close()
+    return number // 100
+
+
 def check(ref):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
@@ -94,13 +118,24 @@ def check(ref):
         config = tmp / "synapse.json"
         config.write_text(json.dumps({"data": str(tmp / "data")}), "utf8")
         seen = {"threads": [], "instructions": ""}
-        old, new = (tmp / "engine", "old"), (ROOT / "engine", "new")
-        for turn, (folder, name) in enumerate((old, new, old, new, old)):
-            visit(folder, config, f"{name}-{turn}", seen)
-    print(f"{ref}: upgraded and went back twice, with every conversation and setting")
+        old, new = tmp / "engine", ROOT / "engine"
+        file = tmp / "data" / "synapse.sqlite"
+        visit(old, config, "old", seen)
+        saved = seen.copy()
+        previous = version(file)
+        visit(new, config, "new", seen)
+        if previous != version(file):
+            refused(old, config, file)
+            shutil.copyfile(file.with_name("synapse.previous.sqlite"), file)
+            seen = saved
+        visit(old, config, "restored", seen)
+        visit(new, config, "again", seen)
+    print(
+        f"{ref}: upgrade and return preserved the expected conversations and settings"
+    )
 
 
 if __name__ == "__main__":
     tags = git("tag", "--list", "v*").stdout.decode().split()
-    for ref in sys.argv[1:] or [FIRST, *tags]:
+    for ref in sys.argv[1:] or [FIRST, "b8f57be", *tags]:
         check(ref)

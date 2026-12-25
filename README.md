@@ -12,7 +12,7 @@ A Windows desktop workspace for AI models that run on your own PC. Chat privatel
 - **Context you can see.** Shows how full the model's window is and compacts long conversations into notes, so they can continue.
 - **Token usage.** Counts tokens per reply, conversation, day and model, for local models and CLIs. Shows the plan limits of your CLIs.
 - **Local CLIs.** Enable an installed copy of Codex, Claude Code or Antigravity in Settings. Each CLI runs on your PC and sends prompts to its provider. Once enabled, it receives messages and task briefs directly. Earlier turns are optional.
-- **Your data.** Export or delete conversations, projects and usage records. Updating keeps them, and so does going back.
+- **Your data.** Export or delete conversations, projects and usage records. Updating keeps them. [Going back to 0.1](docs/DATA.md#update-or-go-back) requires a copy from before the update.
 - **Tasks and review.** Turns a message into a task, checks a patch in a separate Git worktree, runs your tests and commits an approved change to a new local branch. Nothing is pushed.
 
 Synapse runs on Windows. The [changelog](CHANGELOG.md) lists what is new, and the [roadmap](docs/ROADMAP.md) what comes next.
@@ -75,7 +75,7 @@ Running a project's tests runs its code with your Windows permissions. Only do t
 
 ## Update, go back or uninstall
 
-[Your data stays](docs/DATA.md#update-or-go-back) in every case, unless you ask for its deletion.
+**Before going back to 0.1**, close Synapse and back up the data folder. Version 0.1 cannot open the new conversation database. [Restore the pre-update copy](docs/DATA.md#update-or-go-back) to see what you had then. Later changes remain only in your newer backup.
 
 | | With the installer | From source |
 |---|---|---|

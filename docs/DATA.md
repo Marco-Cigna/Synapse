@@ -40,7 +40,7 @@ Synapse attempts to clear deleted content from the current and previous database
 
 ## Update or go back
 
-An update keeps your data, and so does going back to an earlier version. To go back, run the earlier installer. If it asks, both of its choices keep your data.
+Synapse 0.2.0 stores each message in a separate row. Version 0.1 cannot open this format. Back up your data folder before updating, especially if you might need to return to 0.1.
 
 The database has a version number. When a new Synapse needs to change the database, it first copies it to `synapse.previous.sqlite`. The change then happens completely or not at all, so an interrupted update leaves the database as it was.
 
@@ -50,7 +50,11 @@ The database has a version number. When a new Synapse needs to change the databa
 | An older Synapse, same format | It opens. Anything it does not know is left alone. |
 | An older Synapse, newer format | It is left as it is, and Synapse tells you how to go back. |
 
-In the last case you can install the newer version again, or go back to the earlier copy: close Synapse and replace `synapse.sqlite` with `synapse.previous.sqlite`. What you saved after the update is then missing.
+To keep all later changes, reopen the database with the newer version. To return to 0.1 instead, follow these steps.
+
+1. Close Synapse and back up the entire data folder separately. The backup preserves changes made since the update.
+2. Find a copy from before the format change. Immediately after upgrading from 0.1, this is `synapse.previous.sqlite`. A later database update may have replaced it. A new installation has no earlier copy.
+3. With Synapse closed, copy the older database over `synapse.sqlite` in the data folder. Run the earlier installer or launch the earlier executable. Only data from the restored copy will appear.
 
 Every change is [tested in both directions](../tools/rollback.py) against each earlier release. Synapse 0.1 has one limit. It refuses to start while **Keep warm** is on, so turn that off before you go back to 0.1.
 

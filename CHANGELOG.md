@@ -4,6 +4,8 @@
 
 Not released yet.
 
+- Each message now has its own database row. Going back to 0.1 requires [restoring a copy from before the update](docs/DATA.md#update-or-go-back).
+
 - Synapse suggests a first model based on free memory and links to the publisher for downloads.
 - Synapse asks before closing during a reply, compaction, preview, project check or apply. If you switch away, the taskbar button flashes once when work lasting over ten seconds ends.
 - After an interruption, choose Retry or Give up. Synapse checks for a finished branch before asking.

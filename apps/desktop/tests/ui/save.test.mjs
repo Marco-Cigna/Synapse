@@ -55,17 +55,36 @@ test("a restart leaves unchanged conversations on disk", async (t) => {
   const legacy = await saved(1);
   assert.equal(legacy.changed.threads.length, 6);
   assert.equal(legacy.changed.projects.length, 1);
-  db.prepare(
-    "UPDATE items SET payload=json_set(payload,'$.messages',json(?)) WHERE kind='threads' AND id<>?",
-  ).run(
-    JSON.stringify([{ role: "user", content: "x".repeat(4000000) }]),
-    thread.id,
-  );
+  const older = Array.from({ length: 5 }, (_, i) => "old" + i);
+  const message = JSON.stringify({
+    role: "user",
+    content: "x".repeat(4000000),
+  });
+  const inserted = db
+    .prepare(
+      "INSERT INTO messages(thread,seq,payload) SELECT id,0,? FROM items WHERE kind='threads' AND id<>? RETURNING thread",
+    )
+    .all(message, thread.id);
+  assert.deepEqual(inserted.map((row) => row.thread).sort(), older);
+  function verifyOlder() {
+    const rows = db
+      .prepare(
+        "SELECT thread FROM messages WHERE thread<>? AND seq=0 AND payload=? ORDER BY thread",
+      )
+      .all(thread.id, message);
+    assert.deepEqual(
+      rows.map((row) => row.thread),
+      older,
+    );
+  }
+  verifyOlder();
   saves.length = 0;
   await app.load();
   assert.equal(saves.length, 0);
+  verifyOlder();
   await app.message("Saved after restart");
   const first = await saved(0);
+  verifyOlder();
   t.diagnostic("First save in bytes including newline " + first.bytes);
   assert.ok(first.bytes < 16 * 1024 * 1024);
   assert.deepEqual(
@@ -90,7 +109,15 @@ test("opening repairs only interrupted work", async (t) => {
   await app.load();
   await saved(1);
   db.exec(`UPDATE items SET payload=json_set(payload,'$.status','Running') WHERE id='T1';
-    UPDATE items SET payload=json_set(payload,'$.messages',json('[{"role":"assistant","content":"Partial","status":"Running"}]')) WHERE id='old0'`);
+    INSERT INTO messages(thread,seq,payload) VALUES('old0',0,'{"role":"assistant","content":"Partial","status":"Running"}')`);
+  function status() {
+    return db
+      .prepare(
+        "SELECT json_extract(payload,'$.status') AS status FROM messages WHERE thread='old0' AND seq=0",
+      )
+      .get().status;
+  }
+  assert.equal(status(), "Running");
   await app.load();
   const { changed } = await saved(2);
   assert.deepEqual(changed.projects, []);
@@ -103,6 +130,7 @@ test("opening repairs only interrupted work", async (t) => {
     ["old0"],
   );
   assert.match(changed.threads[0].messages[0].status, /^Interrupted/);
+  assert.equal(status(), changed.threads[0].messages[0].status);
 });
 
 test("failed saves and deletes retry just the affected conversations", async (t) => {
