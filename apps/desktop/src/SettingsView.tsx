@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, RotateCcw, FolderOpen, Plus, Shield } from "lucide-react";
 import {
   pick,
+  call,
+  type ModelFit,
   request,
   uid,
   nameOf,
@@ -13,6 +15,99 @@ import {
   type Profile,
   type Settings,
 } from "./state";
+
+export function ModelGuide({ runtime }: { runtime: Profile["runtime"] }) {
+  const [fit, setFit] = useState<ModelFit>();
+  const [error, setError] = useState("");
+  const [attempt, refresh] = useState(0);
+  const [busy, setBusy] = useState(true);
+  useEffect(() => {
+    let active = true;
+    setBusy(true);
+    setError("");
+    request<ModelFit>("fit", { runtime })
+      .then((result) => {
+        if (active) setFit(result);
+      })
+      .catch((e) => {
+        if (active) {
+          setFit(undefined);
+          setError(String(e));
+        }
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [runtime, attempt]);
+  const memory = (mib: number) => (mib / 1024).toFixed(1) + " GiB";
+  return (
+    <div className="model-guide">
+      <div className="between">
+        <h2>First model</h2>
+        <button disabled={busy} onClick={() => refresh((n) => n + 1)}>
+          Check again
+        </button>
+      </div>
+      <div role="status">
+        {busy
+          ? "Checking this PC…"
+          : fit && (
+              <>
+                <div>
+                  Memory · {memory(fit.free)} free of {memory(fit.total)}
+                </div>
+                {fit.cards?.length ? (
+                  fit.cards.map((card, i) => (
+                    <div key={i}>
+                      Graphics · {card.name} · {memory(card.free)} free of{" "}
+                      {memory(card.total)}
+                    </div>
+                  ))
+                ) : (
+                  <div>
+                    {fit.cards
+                      ? "No graphics device reported"
+                      : "Graphics information unavailable"}
+                  </div>
+                )}
+                <div className="muted">
+                  {fit.models.length
+                    ? "These files fit the current memory check. Open a publisher page to download one, then choose the file in Settings."
+                    : "No suggestion fits. Close other programs to free at least " +
+                      fit.minimum +
+                      " MiB in total, then check again."}
+                </div>
+              </>
+            )}
+        {error && <span className="amber">{error}</span>}
+      </div>
+      {!busy &&
+        fit?.models.map((m) => (
+          <div className="model-option" key={m.file}>
+            <div>
+              <strong>{m.file}</strong>
+              <div className="muted">
+                {m.use} · {(m.size / 1e9).toFixed(2)} GB · {m.licence}
+              </div>
+            </div>
+            <button
+              aria-label={"Get this model · " + m.file}
+              onClick={() =>
+                call("open_link", { url: m.url }).catch((e) =>
+                  setError(String(e)),
+                )
+              }
+            >
+              Get this model
+            </button>
+          </div>
+        ))}
+    </div>
+  );
+}
 
 type Props = {
   cfg: Settings;
@@ -167,6 +262,7 @@ export function SettingsView({
         {m ? (
           <>
             <h2>Local inference</h2>
+            {!m.path && <ModelGuide key={m.runtime} runtime={m.runtime} />}
             <div className="line muted">
               <i className={"dot " + (loaded === m.label ? "mint" : "")} />
               {loaded === m.label ? "Model loaded" : "Model unloaded"}

@@ -25,6 +25,7 @@ import {
   type Settings,
 } from "./state";
 import { Compacted, level, Ring } from "./ContextView";
+import { ModelGuide } from "./SettingsView";
 import {
   cliTimings,
   full,
@@ -183,6 +184,9 @@ export function Chat(p: ChatProps) {
                   {model.path ? "Open Settings" : "Choose a model file"}
                 </button>
               </div>
+              {!model.path && (
+                <ModelGuide key={model.runtime} runtime={model.runtime} />
+              )}
             </>
           ) : !msgs.length ? (
             <>

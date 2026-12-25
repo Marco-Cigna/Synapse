@@ -531,6 +531,38 @@ button[aria-pressed="true"] {
   height: 100vh;
   padding: 24px;
 }
+.feed > .empty {
+  height: auto;
+}
+.model-guide {
+  margin: 20px 0;
+  width: min(100%, 660px);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.model-guide .between,
+.model-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.model-guide h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.model-guide [role="status"] {
+  margin: 8px 0 14px;
+}
+.model-option {
+  border-top: 1px solid var(--edge);
+  padding: 10px 0;
+}
+.model-option button {
+  color: var(--mint);
+  background: var(--tint);
+}
 .empty .mark {
   width: 58px;
   height: 58px;

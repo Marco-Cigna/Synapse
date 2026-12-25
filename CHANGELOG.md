@@ -4,6 +4,7 @@
 
 Not released yet.
 
+- Synapse suggests a first model based on free memory and links to the publisher for downloads.
 - Synapse asks before closing during a reply, compaction, preview, project check or apply. If you switch away, the taskbar button flashes once when work lasting over ten seconds ends.
 - After an interruption, choose Retry or Give up. Synapse checks for a finished branch before asking.
 - Patch approvals survive a restart and apply only to the revision you tested and approved.

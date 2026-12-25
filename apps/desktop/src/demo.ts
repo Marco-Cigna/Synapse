@@ -252,6 +252,8 @@ export async function respond(
   const send = (kind: string, data: object) =>
     event?.({ id: "demo", seq: seq++, kind, data });
   if (op === "init") return structuredClone(state);
+  if (op === "fit")
+    return { total: 16384, free: 2048, minimum: 3257, cards: [], models: [] };
   if (op === "settings") {
     previous = state.settings;
     state.settings = arg.settings;

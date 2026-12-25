@@ -2,6 +2,12 @@
 
 [Overview](../README.md) · [Roadmap](ROADMAP.md) · [Context and usage](CONTEXT.md) · [Example settings](profiles/local.example.json) · [Settings schema](profiles/settings.schema.json) · [Event schema](profiles/event.schema.json)
 
+## First model
+
+The desktop sends `fit` with the selected `runtime` when no model file is set. A background thread runs the installed `llama-server.exe --list-devices` offline with a four-second timeout. Device probes run one at a time. The reply gives total and free physical memory in MiB, graphics devices with the same units, and eligible files with sizes in bytes. An empty device list means no devices were reported. A null list means the query failed or its output was unfamiliar.
+
+The dated catalogue in `engine/fit.py` supplies publisher links. Only a user action opens one in the browser. The engine never fetches the catalogue or the files. Suggestions use the same system memory threshold as `Runtime.load`, even for dedicated graphics. Memory can change before the first message, so loading checks again. When changing the threshold, update both functions and run `engine/test_fit.py` to compare their boundaries.
+
 ## How the parts fit
 
 ```

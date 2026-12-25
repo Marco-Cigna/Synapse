@@ -18,6 +18,20 @@ export type Profile = {
   flash: string;
   kv: string;
 };
+
+export type ModelFit = {
+  total: number;
+  free: number;
+  minimum: number;
+  cards: { name: string; total: number; free: number }[] | null;
+  models: {
+    file: string;
+    licence: string;
+    size: number;
+    url: string;
+    use: string;
+  }[];
+};
 export type Settings = {
   version: number;
   default: string;

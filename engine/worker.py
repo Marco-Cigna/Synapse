@@ -20,7 +20,7 @@ for key in list(os.environ):
 from profiles import DATA, RUNTIMES, Settings, Event, current, stored, update
 from inference import Runtime
 from lifetime import awake, guard_children
-import agents, records, quota, review, store, usage, workflow
+import agents, fit, records, quota, review, store, usage, workflow
 from pydantic import ValidationError
 
 write_lock = threading.Lock()
@@ -300,6 +300,11 @@ def request(req, db, send):
     global running
     op = req.get("op")
     busy = running is not None and running.is_alive()
+    if op == "fit":
+        threading.Thread(
+            target=fit.respond, args=(req.get("runtime"), send), daemon=True
+        ).start()
+        return None
     if op == "history":
         return records.history(db, task=req["task"])
     if op == "save":

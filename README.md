@@ -46,10 +46,10 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1 -GetRuntime
 
 This builds and tests Synapse, installs it to `%LOCALAPPDATA%\Programs\Synapse` with its own Python environment and adds a desktop shortcut. `-GetRuntime` also downloads the tested llama.cpp Vulkan build (31 MB) and verifies its checksum. Vulkan works with NVIDIA, AMD and Intel graphics.
 
-## First chat
+## First model
 
-1. Download a chat model in GGUF format. [Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF) (`Q4_K_M`, 2.5 GB) is a good start for a card with 6 GB or more.
-2. Open Synapse, select **Choose a model file** and save the profile.
+1. Open Synapse to see which GGUF files fit the current free memory check. If none fit, close other programs and select **Check again**.
+2. Select **Get this model** to open the publisher's page in your browser. Download the file there. In Synapse, select **Choose a model file** and save the profile.
 3. Send a message. The first one loads the model.
 
 GPU layers and CPU threads are chosen automatically. To free the memory again, click the model name at the top right and select **Unload**.
