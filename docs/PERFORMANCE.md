@@ -8,6 +8,14 @@ These numbers come from one **reference PC**, a Windows 11 desktop with a 12-cor
 .venv\Scripts\python tools\bench.py C:\llama.cpp C:\Models\model.gguf --layers 40 --threads 4,8
 ```
 
+Replace both paths with your own. The first is the folder that contains `llama-bench.exe`. The Synapse installer does not include that program. To get it, unpack a [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases). The second is a GGUF model file on your PC. In PowerShell, put quotes around a path that contains spaces:
+
+```powershell
+.venv\Scripts\python tools\bench.py "C:\AI tools\llama.cpp" "D:\AI models\example model.gguf" --layers 40 --threads 4,8
+```
+
+To see all options, run `.venv\Scripts\python tools\bench.py --help`. The script needs the engine's packages, which [the setup steps](../CONTRIBUTING.md#set-up) install in `.venv`.
+
 ## Throughput · 20 December 2026
 
 llama.cpp b13529, 128 prompt tokens, 24 generated tokens, 2 repeats, batch 128 and micro-batch 64. Rates are tokens per second. Each is a short throughput sample.
