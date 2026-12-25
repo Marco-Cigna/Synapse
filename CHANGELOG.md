@@ -4,6 +4,7 @@
 
 Not released yet.
 
+- Patch approvals survive a restart and apply only to the revision you tested and approved.
 - Synapse asks Windows to stay awake during replies, compaction and project checks. The screen can still turn off.
 - A Windows installer that includes Python and llama.cpp.
 - Updates from inside the app, when you ask for them.

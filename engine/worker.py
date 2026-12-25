@@ -1,6 +1,7 @@
 """Private stdin/stdout bridge. No network server is exposed by Synapse."""
 
 import os, sys, threading, time, json, itertools, sqlite3
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -166,7 +167,7 @@ def begin(db, req, rev):
     if op in ("probe", "compact") or (op == "generate" and task is None):
         return None
     kind = {"generate": "answer", "test": "check"}.get(op, op)
-    key = req.get("review") if op in ("test", "apply") else None
+    key = req.get("review") if op in ("test", "approve", "apply") else None
     try:
         thread = req["thread"]
         goal = None
@@ -323,13 +324,13 @@ def request(req, db, send):
         )
         running.start()
         return None
-    if op in ("probe", "preview", "test", "apply"):
+    if op in ("probe", "preview", "test", "approve", "withdraw", "review", "apply"):
         if op in ("test", "apply") and req.get("confirmed") != op:
             raise ValueError("Review confirmation required")
         if op == "test":
             stop.clear()
 
-        step = begin(db, req, rev)
+        step = None if op in ("review", "withdraw") else begin(db, req, rev)
 
         @awake()
         def perform():
@@ -340,12 +341,18 @@ def request(req, db, send):
                     result = agents.check(req["provider"])
                 elif op == "preview":
                     result = review.preview(req["path"], req["patch"])
-                elif op == "test":
-                    result = review.change(req["review"], op, req.get("suite"), stop)
-                    if not result["tested"]:
-                        status = "stopped"
                 else:
-                    result = review.change(req["review"], op)
+                    with closing(store.connect(DATA)) as checks:
+                        result = review.change(
+                            req["review"],
+                            op,
+                            req.get("suite"),
+                            stop,
+                            db=checks,
+                            version=req.get("tree"),
+                        )
+                    if op == "test" and not result["tested"]:
+                        status = "stopped"
             except Exception as e:
                 status, failure, result = "error", e, {"message": str(e)[:800]}
             finish(

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
-import agents, lifetime, profiles, review, store, worker
+import agents, lifetime, profiles, records, review, store, worker
 
 
 class EngineTests(unittest.TestCase):
@@ -249,6 +249,17 @@ class EngineTests(unittest.TestCase):
 
     diff = "--- a/example.py\n+++ b/example.py\n@@ -1 +1 @@\n-value = 0\n+value = 2\n"
 
+    def checked_branch(self, key):
+        with self.db:
+            self.db.execute("INSERT INTO items VALUES('threads','t','{}')")
+        run = records.start_run(self.db, "t")
+        step = records.start_step(self.db, run, "check", review=key, suite="python")
+        result = review.change(key, "test", "python")
+        self.assertTrue(result["tested"])
+        records.finish_step(self.db, step, "done", tree=result["tree"])
+        review.change(key, "approve", db=self.db, version=result["tree"])
+        return review.change(key, "apply", db=self.db)["branch"]
+
     def test_review_long_paths(self):
         repo = self.init_repo()
         review.git(repo, "config", "core.longpaths", "false")
@@ -265,8 +276,7 @@ class EngineTests(unittest.TestCase):
             key = review.preview(str(repo), self.diff + diff)["id"]
             folder = data / "worktrees" / key
             self.assertGreater(len(str(folder / name)), 260)
-            self.assertTrue(review.change(key, "test", "python")["tested"])
-            branch = review.change(key, "apply")["branch"]
+            branch = self.checked_branch(key)
             self.assertEqual(
                 review.git(repo, "show", f"{branch}:{name.as_posix()}"), "two"
             )
@@ -286,8 +296,7 @@ class EngineTests(unittest.TestCase):
             key = rec["id"]
             with self.assertRaises(ValueError):
                 review.change(key, "apply")
-            self.assertTrue(review.change(key, "test", "python")["tested"])
-            branch = review.change(key, "apply")["branch"]
+            branch = self.checked_branch(key)
             self.assertEqual(
                 review.git(repo, "show", branch + ":example.py"), "value = 2"
             )

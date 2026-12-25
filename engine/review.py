@@ -1,12 +1,13 @@
 """Detached patch previews. Only an explicit apply creates a new local branch."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 import os, shutil, stat, sys, time, json, re, subprocess, uuid
 from profiles import DATA
 from inference import cleanenv
 from lifetime import guarded_process
+import records
 
 TEST_TIMEOUT = 300
 
@@ -16,7 +17,7 @@ def check_stop(cancel):
         raise InterruptedError("Tests stopped")
 
 
-def command(cwd, args, stdin=None, timeout=60, cancel=None):
+def command(cwd, args, stdin=None, timeout=60, cancel=None, env=None):
     check_stop(cancel)
     deadline = time.monotonic() + timeout
     with TemporaryFile() if stdin else nullcontext(subprocess.DEVNULL) as source:
@@ -26,7 +27,7 @@ def command(cwd, args, stdin=None, timeout=60, cancel=None):
         with guarded_process(
             args,
             cwd=cwd,
-            env=cleanenv(),
+            env={**cleanenv(), **(env or {})},
             stdin=source,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -55,7 +56,7 @@ def command(cwd, args, stdin=None, timeout=60, cancel=None):
     )
 
 
-def git(cwd, *args, stdin=None, cancel=None):
+def git(cwd, *args, stdin=None, cancel=None, env=None):
     return command(
         cwd,
         [
@@ -72,6 +73,7 @@ def git(cwd, *args, stdin=None, cancel=None):
         ],
         stdin,
         cancel=cancel,
+        env=env,
     )
 
 
@@ -117,11 +119,70 @@ def get_files(path, files):
     return out
 
 
-def tree(folder, cancel=None):
-    git(folder, "diff", "--quiet", cancel=cancel)
-    if git(folder, "ls-files", "--others", "--exclude-standard", cancel=cancel):
-        raise ValueError("Unexpected untracked files in worktree.")
-    return git(folder, "write-tree", cancel=cancel)
+def tree(folder):
+    return git(folder, "write-tree")
+
+
+@contextmanager
+def own_index(project, folder, version, cancel=None):
+    """Git without the worktree's own data, which can hide a change."""
+    with TemporaryDirectory() as temp:
+        env = {
+            "GIT_DIR": git(project, "rev-parse", "--absolute-git-dir", cancel=cancel),
+            "GIT_WORK_TREE": str(folder),
+            "GIT_INDEX_FILE": str(Path(temp) / "index"),
+        }
+
+        def run(*args):
+            return git(folder, *args, cancel=cancel, env=env)
+
+        run("read-tree", version)
+        yield run
+
+
+def verify_files(folder, known, cancel, prefix=""):
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            check_stop(cancel)
+            name = prefix + entry.name
+            if entry.is_junction():
+                raise ValueError("Worktree changed. Unexpected junction.")
+            if entry.is_dir(follow_symlinks=False):
+                if name + "/" not in known:
+                    verify_files(entry.path, known, cancel, name + "/")
+            elif name not in known:
+                raise ValueError("Worktree changed. Unexpected untracked file.")
+
+
+def contents(project, folder, version, cancel=None):
+    with own_index(project, folder, version, cancel) as run:
+        ignored = run(
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ).split("\0")
+        if any(name.rpartition("/")[2].lower() == ".gitignore" for name in ignored):
+            raise ValueError("An untracked .gitignore hides files outside the patch.")
+        known = {".git", *run("ls-files", "-z").split("\0")}
+        # A folder that no rule ignores is followed by its files. Look into it.
+        known.update(
+            name
+            for name, following in zip(ignored, ignored[1:])
+            if not name.endswith("/") or not following.startswith(name)
+        )
+        verify_files("\\\\?\\" + str(folder.absolute()), known, cancel)
+        run(
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.safecrlf=false",
+            "add",
+            "--update",
+        )
+        return run("write-tree")
 
 
 def preview(path, diff):
@@ -143,13 +204,21 @@ def preview(path, diff):
             stdin=(diff.strip("\r\n") + "\n").encode(),
         )
         git(folder, "diff", "--cached", "--check")
-        raw = git(folder, "diff", "--cached", "--no-ext-diff", "--no-textconv")
-        if not raw or " 120000" in raw or " 160000" in raw:
+        raw = git(
+            folder, "diff", "--cached", "--text", "--no-ext-diff", "--no-textconv"
+        )
+        if not raw or re.search(
+            r"^(?:(?:old|new|new file|deleted file) mode |index \S+ )(?:120000|160000)$",
+            raw,
+            re.M,
+        ):
             raise ValueError("Empty or unsupported symlink/submodule diff")
+        version = tree(folder)
         rec = {
             "id": wid,
             "base": base,
-            "tree": tree(folder),
+            "tree": version,
+            "files": contents(root, folder, version),
             "path": str(root),
             "patch": raw,
             "check": "Diff clean",
@@ -164,17 +233,23 @@ def preview(path, diff):
 
 
 def verify(folder, rec, cancel=None):
-    if (
-        git(folder, "rev-parse", "HEAD", cancel=cancel) != rec["base"]
-        or tree(folder, cancel) != rec["tree"]
-    ):
+    if git(folder, "rev-parse", "HEAD", cancel=cancel) != rec["base"] or contents(
+        rec["path"], folder, rec["tree"], cancel
+    ) != rec.get("files", rec["tree"]):
         raise ValueError("Worktree has changed. Review the new patch.")
 
 
 def run_tests(folder, rec, suite, args, cancel):
     verify(folder, rec, cancel)
     start = time.monotonic()
-    out = command(folder, args, timeout=TEST_TIMEOUT, cancel=cancel)
+    with TemporaryDirectory() as temp:
+        out = command(
+            folder,
+            args,
+            timeout=TEST_TIMEOUT,
+            cancel=cancel,
+            env={"PYTHONPYCACHEPREFIX": temp},
+        )
     count = re.search(r"Ran (\d+) tests? in ", out) if suite == "python" else None
     if suite == "python" and (not count or int(count[1]) < 1):
         raise ValueError("No Python tests discovered")
@@ -183,20 +258,27 @@ def run_tests(folder, rec, suite, args, cancel):
         if count
         else suite + " exited 0"
     ) + f" · {time.monotonic() - start:.1f} s"
-    if tree(folder, cancel) != rec["tree"]:
+    if contents(rec["path"], folder, rec["tree"], cancel) != rec.get(
+        "files", rec["tree"]
+    ):
         raise ValueError("Tests changed files. Inspect the worktree first.")
     check_stop(cancel)
     rec.update(tested=True, check=result, log=out[-2000:])
 
 
-def change(wid, action, suite="", cancel=None):
+def change(wid, action, suite="", cancel=None, *, db=None, version=None):
     if not re.fullmatch("[a-f0-9]{32}", wid):
         raise ValueError("Unknown review")
     folder = DATA / "worktrees" / wid
     meta = folder.parent / (wid + ".json")
     rec = json.loads(meta.read_text(encoding="utf8"))
-    if rec.get("branch"):
+    if rec["id"] != wid:
+        raise ValueError("Unknown review")
+    if rec.get("branch") and action != "review":
         raise ValueError("Branch already created")
+    if action == "withdraw":
+        records.withdraw(db, wid, "patch")
+        return {**rec, "approved": False}
     if action == "test":
         suites = {
             "gradle": [str(folder / "gradlew.bat"), "--no-daemon", "test"],
@@ -218,13 +300,40 @@ def change(wid, action, suite="", cancel=None):
             rec["check"] = f"Tests reached the {e.timeout}-second time limit."
             meta.write_text(json.dumps(rec), encoding="utf8")
             raise TimeoutError(rec["check"]) from e
-    elif action == "apply":
-        verify(folder, rec)
-        if not rec["tested"]:
+    elif action in ("approve", "apply", "review"):
+        if rec.get("branch"):
+            return rec
+        try:
+            verify(folder, rec)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            records.withdraw(db, wid, "patch")
+            rec.update(tested=False, check="Worktree changed. Review a new patch.")
+            meta.write_text(json.dumps(rec), encoding="utf8")
+            raise ValueError(rec["check"]) from e
+        tested = (
+            rec["tested"] and db is not None and records.passed(db, wid, rec["tree"])
+        )
+        if action == "review":
+            return {
+                **rec,
+                "tested": tested,
+                "approved": tested and records.approved(db, wid, "patch", rec["tree"]),
+                "check": rec["check"]
+                if tested or not rec["tested"]
+                else "Run tests again.",
+            }
+        if not tested:
             raise ValueError("A successful test run is required.")
+        if action == "approve":
+            if version != rec["tree"]:
+                raise ValueError("The displayed revision has changed. Review it again.")
+            records.approve(db, wid, "patch", version)
+            return {**rec, "approved": True}
+        if not records.approved(db, wid, "patch", rec["tree"]):
+            raise ValueError("Approve this revision before applying it.")
         branch = "synapse/" + wid[:12]
         commit = git(
-            folder,
+            rec["path"],
             "commit-tree",
             rec["tree"],
             "-p",
@@ -232,7 +341,9 @@ def change(wid, action, suite="", cancel=None):
             "-m",
             "Apply reviewed Synapse change",
         )
-        git(folder, "update-ref", "refs/heads/" + branch, commit, "0" * len(commit))
+        git(
+            rec["path"], "update-ref", "refs/heads/" + branch, commit, "0" * len(commit)
+        )
         rec.update(branch=branch)
     else:
         raise ValueError("Unknown operation")

@@ -163,9 +163,9 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(records.history(db, task=TASK, review=REVIEW), found)
         records.start_step(db, run, "check", task=TASK, review=REVIEW, tree=TREE)
         self.assertEqual(self.steps("kind", task=TASK), [("preview",), ("check",)])
-        self.assertEqual(
-            records.history(db, task=TASK)["approvals"], found["approvals"]
-        )
+        approvals = records.history(db, task=TASK)["approvals"]
+        self.assertIsNotNone(approvals[0]["withdrawn"])
+        self.assertEqual(approvals, records.history(db, review=REVIEW)["approvals"])
         step = records.start_step(db, run, "apply", task="KIT-2-0000")
         self.assertEqual(records.history(db, task="KIT-2-0000")["runs"], [])
 
@@ -440,7 +440,7 @@ class ContentTests(unittest.TestCase):
             "approve": lambda: {**approval, "version": TREE},
             "withdraw": lambda: approval,
         }
-        helpers = {"writing", "insert", "settle", "approved", "history"}
+        helpers = {"writing", "insert", "settle", "approved", "passed", "history"}
         found = {
             name: inspect.signature(function).parameters
             for name, function in inspect.getmembers(records, inspect.isfunction)

@@ -20,6 +20,7 @@ from pathlib import Path
 
 class Tests(unittest.TestCase):
     def test_run(self):
+        self.assertFalse(Path('../fail').exists())
         if Path('../slow').exists():
             subprocess.run([sys.executable, '-B', __file__], check=True)
             Path('../suite').write_text(str(os.getpid()))
@@ -39,7 +40,7 @@ class ReviewTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(review, "DATA", self.root))
 
-    def preview(self):
+    def preview(self, submodule=False):
         source = self.root / "project"
         source.mkdir()
         review.git(source, "init", "-q")
@@ -50,6 +51,12 @@ class ReviewTests(unittest.TestCase):
         (source / "a.txt").write_bytes(b"one\n")
         review.git(source, "add", ".")
         review.git(source, "commit", "-qm", "fixture")
+        if submodule:
+            head = review.git(source, "rev-parse", "HEAD")
+            review.git(
+                source, "update-index", "--add", "--cacheinfo", f"160000,{head},lib"
+            )
+            review.git(source, "commit", "-qm", "gitlink")
         diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
         key = review.preview(str(source), diff)["id"]
         self.worktrees = self.root / "worktrees"
@@ -61,6 +68,161 @@ class ReviewTests(unittest.TestCase):
             db.execute("INSERT INTO items VALUES('threads','t','{}')")
         db.close()
         return dict(thread="t", op="test", confirmed="test", review=key, suite="python")
+
+    def pipe(self, req, stop=False):
+        config = self.root / "synapse.json"
+        config.write_text(json.dumps({"data": str(self.root)}))
+        with subprocess.Popen(
+            [sys.executable, "-I", "-X", "utf8", "-u", str(Path(worker.__file__))],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "SYNAPSE_CONFIG": str(config)},
+        ) as engine:
+            timer = threading.Timer(20, engine.kill)
+            timer.start()
+            try:
+                engine.stdin.write(json.dumps(dict(req, id="r")) + "\n")
+                engine.stdin.flush()
+                if stop:
+                    self.processes()
+                    engine.stdin.write('{"id":"s","op":"cancel"}\n')
+                    engine.stdin.flush()
+                for line in engine.stdout:
+                    event = json.loads(line)
+                    if event["id"] == "r":
+                        return event
+                self.fail("Worker exited without a reply")
+            finally:
+                timer.cancel()
+
+    def test_pipe_approval(self):
+        req = self.preview()
+        self.slow.unlink()
+        key = req["review"]
+        folder = self.worktrees / key
+        tree = review.tree(folder)
+        approve = dict(req, op="approve", tree=tree)
+        apply = dict(req, op="apply", confirmed="apply")
+        project = self.root / "project"
+
+        def refused(message, request=apply):
+            event = self.pipe(request)
+            self.assertEqual(event["kind"], "error", event)
+            self.assertIn(message, event["data"]["message"])
+            self.assertEqual(review.git(project, "branch", "--list", "synapse/*"), "")
+
+        def passed():
+            event = self.pipe(req)
+            self.assertEqual(event["kind"], "done", event)
+            self.assertTrue(event["data"]["tested"])
+
+        def approved():
+            self.assertTrue(self.pipe(approve)["data"]["approved"])
+
+        refused("successful test", approve)
+        passed()
+        refused("Approve this revision")
+        refused("displayed revision", dict(approve, tree="0" * len(tree)))
+        db = store.initdb(self.root)
+        with db:
+            payload = dict(thread="t", review=dict(id=key, tested=True, approved=True))
+            db.execute(
+                "INSERT INTO items VALUES('tasks','old',?)", (json.dumps(payload),)
+            )
+        db.close()
+        refused("Approve this revision", dict(apply, task="old"))
+        for request in (req, approve, apply):
+            request["task"] = "old"
+        approved()
+        self.assertFalse(self.pipe(dict(req, op="withdraw"))["data"]["approved"])
+        refused("Approve this revision")
+        approved()
+        review.git(folder, "update-index", "--skip-worktree", "a.txt")
+        (folder / "a.txt").write_bytes(b"bad\n")
+        refused("Worktree changed")
+        (folder / "a.txt").write_bytes(b"two\n")
+        refused("successful test")
+        passed()
+        approved()
+        fail = self.worktrees / "fail"
+        fail.touch()
+        self.assertEqual(self.pipe(req)["kind"], "error")
+        refused("successful test")
+        fail.unlink()
+        passed()
+        approved()
+        self.slow.touch()
+        self.assertEqual(self.pipe(req, stop=True)["kind"], "stopped")
+        refused("successful test")
+        self.slow.unlink()
+        passed()
+        refused("Approve this revision")
+        approved()
+        result = self.pipe(apply)
+        self.assertEqual(result["kind"], "done", result)
+        branch = result["data"]["branch"]
+        self.assertEqual(review.git(project, "rev-parse", branch + "^{tree}"), tree)
+
+    def test_junction_cannot_replace_a_folder(self):
+        req = self.preview()
+        self.slow.unlink()
+        folder = self.worktrees / req["review"]
+        target = self.root / "outside"
+        target.mkdir()
+        subprocess.run(
+            ["cmd", "/d", "/c", "mklink", "/J", "lib", str(target)],
+            cwd=folder,
+            check=True,
+            capture_output=True,
+        )
+        event = self.pipe(req)
+        self.assertEqual(event["kind"], "error", event)
+        self.assertIn("junction", event["data"]["message"])
+
+    def test_unreadable_folder_stops_verification(self):
+        req = self.preview()
+        self.slow.unlink()
+        hidden = self.worktrees / req["review"] / "hidden"
+        hidden.mkdir()
+        (hidden / "value.py").touch()
+
+        def access(*args):
+            subprocess.run(
+                ["icacls", str(hidden), *args], check=True, capture_output=True
+            )
+
+        access("/deny", "*S-1-1-0:(RD)")
+        try:
+            event = self.pipe(req)
+            self.assertEqual(event["kind"], "error", event)
+        finally:
+            access("/remove:d", "*S-1-1-0")
+
+    def test_names_are_compared_with_exact_case(self):
+        (self.root / "VALUE.py").touch()
+        with self.assertRaisesRegex(ValueError, "untracked"):
+            review.verify_files(self.root, {"value.py"}, None)
+
+    def test_extra_file_inside_gitlink_invalidates_check(self):
+        req = self.preview(submodule=True)
+        self.slow.unlink()
+        folder = self.worktrees / req["review"]
+        (folder / "lib" / "value.py").write_bytes(b"value = 1\n")
+        event = self.pipe(req)
+        self.assertEqual(event["kind"], "error", event)
+        self.assertIn("changed", event["data"]["message"])
+
+    def test_self_ignored_package_cannot_join_check(self):
+        req = self.preview()
+        self.slow.unlink()
+        package = self.worktrees / req["review"] / "value"
+        package.mkdir()
+        (package / ".gitignore").write_bytes(b"*\n")
+        (package / "__init__.py").write_bytes(b"value = 1\n")
+        event = self.pipe(req)
+        self.assertEqual(event["kind"], "error", event)
+        self.assertIn(".gitignore", event["data"]["message"])
 
     def processes(self):
         handles = []

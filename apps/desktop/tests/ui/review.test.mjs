@@ -1,9 +1,127 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { open } from "./harness.mjs";
+
+async function enter(app, label) {
+  await app.until(
+    (name) =>
+      [...document.querySelectorAll("button:enabled")].some(
+        (b) => b.innerText.trim() === name,
+      ),
+    label,
+  );
+  for (let i = 0; i < 80; i++) {
+    if (
+      await app.run(
+        (name) => document.activeElement.innerText?.trim() === name,
+        label,
+      )
+    ) {
+      await app.press("Enter");
+      return;
+    }
+    await app.press("Tab");
+  }
+  assert.fail("Could not reach " + label);
+}
+
+test("approve a checked patch and create its branch with the keyboard", async (t) => {
+  const app = await open(t),
+    cwd = join(app.folder, "project"),
+    git = (...args) =>
+      execFileSync("git", ["-c", "core.hooksPath=NUL", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+  await mkdir(cwd);
+  git("init", "-q");
+  git("config", "core.autocrlf", "false");
+  git("config", "user.name", "Tester");
+  git("config", "user.email", "tester@example.invalid");
+  await writeFile(
+    join(cwd, "test_run.py"),
+    "import unittest\nclass Tests(unittest.TestCase):\n    def test_run(self): pass\n-- old\n",
+  );
+  git("add", ".");
+  git("commit", "-qm", "fixture");
+  await enter(app, "Tasks");
+  await enter(app, "New task");
+  await app.until(() => document.activeElement.tagName === "INPUT");
+  await app.type("Verify a change");
+  await app.press("Tab", 2);
+  await app.type("Run the tests");
+  await enter(app, "Add to queue");
+  await enter(app, "Check a patch");
+  await app.until(() => document.activeElement.tagName === "INPUT");
+  await app.type(cwd);
+  await app.press("Tab", 2);
+  await app.type(
+    "--- a/test_run.py\n+++ b/test_run.py\n@@ -1,4 +1,5 @@\n import unittest\n class Tests(unittest.TestCase):\n-    def test_run(self): pass\n+    def test_run(self): self.assertFalse(__import__('os').path.exists('../fail'))\n--- old\n+value = 1\n+++ value\n",
+  );
+  await enter(app, "Create preview");
+  await app.until(() => document.querySelector(".diffrow.add code"));
+  assert.deepEqual(
+    await app.run(() =>
+      [...document.querySelectorAll(".diffrow code")]
+        .map((x) => x.textContent)
+        .filter((text) => text.startsWith("--- ") || text.startsWith("+++ ")),
+    ),
+    ["--- old", "+++ value"],
+  );
+  await enter(app, "Run tests");
+  await enter(app, "Confirm");
+  await enter(app, "Approve revision");
+  await app.until(() =>
+    document
+      .querySelector(".review [role=status]")
+      ?.innerText.includes("Revision approved"),
+  );
+  const flag = join(app.data, "worktrees", "fail");
+  await writeFile(flag, "");
+  await enter(app, "Run tests");
+  await enter(app, "Confirm");
+  await app.until(() =>
+    document
+      .querySelector(".review")
+      ?.innerText.includes("test failed or interrupted"),
+  );
+  await enter(app, "Tasks");
+  assert.match(await app.text(), /python test failed or interrupted/);
+  assert.doesNotMatch(await app.text(), /1 test passed/);
+  await unlink(flag);
+  await enter(app, "Review changes");
+  await enter(app, "Run tests");
+  await enter(app, "Confirm");
+  await enter(app, "Approve revision");
+  await app.until(() =>
+    document
+      .querySelector(".review [role=status]")
+      ?.innerText.includes("Revision approved"),
+  );
+  await enter(app, "Tasks");
+  await app.run(() => {
+    const shell = window.__TAURI_INTERNALS__,
+      invoke = shell.invoke;
+    shell.invoke = (name, args) => {
+      if (args?.message?.op === "review") {
+        shell.invoke = invoke;
+        return Promise.reject("Finish the active run first.");
+      }
+      return invoke(name, args);
+    };
+  });
+  await enter(app, "Review changes");
+  await enter(app, "Apply to new branch");
+  await enter(app, "Confirm");
+  await app.until(() =>
+    document.querySelector(".review")?.innerText.includes("Local branch"),
+  );
+  assert.match(git("branch", "--list", "synapse/*"), /synapse\/[a-f0-9]{12}/);
+  assert.deepEqual(app.problems, []);
+});
 
 test("confirm a project test, stop it with the keyboard and hear the result", async (t) => {
   const app = await open(t),

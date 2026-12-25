@@ -15,7 +15,7 @@ Engine (Python, LangChain, LangGraph)
 
 The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
 
-Send the saved conversation ID as `thread` with preview, test and apply. Include `task` for task actions, including generation. Ordinary chat has no run. The engine records each step before starting work and marks unfinished steps interrupted at startup. It never repeats them automatically. A final `warning` can accompany a successful reply if saving the outcome failed.
+Send the saved conversation ID as `thread` with preview, test, approve and apply. Include `task` for task actions, including generation. Ordinary chat has no run. The engine records each step before starting work and marks unfinished steps interrupted at startup. It never repeats them automatically. A final `warning` can accompany a successful reply if saving the outcome failed.
 
 While answering, compacting a conversation, checking a CLI or previewing, testing or applying a patch, the engine asks Windows to keep the PC awake. The screen can still turn off. Windows may limit the request on battery, and you can still put the PC to sleep. The request ends with the work, even if a model or CLI stays loaded.
 
@@ -138,7 +138,10 @@ Each request is one JSON line with an `id` and an `op`. The engine answers with 
 | `limits` | Ask one enabled CLI, the `provider`, for its plan limits |
 | `probe` | CLI sign-in |
 | `history` | Send `task` to read its runs, steps and approvals, oldest first. |
-| `files`, `preview`, `test`, `apply` | Source files, patch review |
+| `files`, `preview`, `test` | Read source files, create a detached patch preview or run a confirmed check. Starting a check withdraws approval. |
+| `review` | Send the review ID as `review` to refresh the engine's verification and approval state. |
+| `approve`, `withdraw` | Send `review` and, for approval, the displayed Git `tree`, saved `thread` and optional `task`. Requesting changes withdraws approval. |
+| `apply` | Send `review`, `thread`, optional `task` and `confirmed` set to `apply`. The engine checks the worktree, latest successful test and stored approval for the same tree before creating the branch. |
 
 `phase`, `text` and `context` events report progress. `done`, `stopped` and `error` end a request. Those three carry `usage`, `context` and `seconds` for a reply, so a stopped or failed request is still counted.
 

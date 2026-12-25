@@ -190,6 +190,11 @@ def start_step(
         )
         if not joined.rowcount:
             raise ValueError("Unknown run")
+        if kind == "check":
+            db.execute(
+                "UPDATE approvals SET withdrawn=? WHERE subject=? AND kind='patch' AND withdrawn IS NULL",
+                (int(time.time()), review),
+            )
         row.update(attempt=attempts + 1, started=int(time.time()))
         return insert(db, "steps", row)
 
@@ -280,6 +285,15 @@ def decide(db, step, decision):
         if not decided.rowcount:
             raise ValueError("Only an interrupted step needs a decision")
         settle(db, step)
+
+
+def passed(db, review, tree):
+    latest = db.execute(
+        """SELECT status,tree FROM steps WHERE review=? AND kind='check'
+        ORDER BY id DESC LIMIT 1""",
+        (review,),
+    ).fetchone()
+    return latest == ("done", tree)
 
 
 def approve(db, subject, kind, version):
