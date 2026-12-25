@@ -15,6 +15,8 @@ Engine (Python, LangChain, LangGraph)
 
 The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
 
+Send the saved conversation ID as `thread` with preview, test and apply. Include `task` for task actions, including generation. Ordinary chat has no run. The engine records each step before starting work and marks unfinished steps interrupted at startup. It never repeats them automatically. A final `warning` can accompany a successful reply if saving the outcome failed.
+
 While answering, compacting a conversation, checking a CLI or previewing, testing or applying a patch, the engine asks Windows to keep the PC awake. The screen can still turn off. Windows may limit the request on battery, and you can still put the PC to sleep. The request ends with the work, even if a model or CLI stays loaded.
 
 Every message and task runs through [one LangGraph workflow](../engine/workflow.py). The provider shown beside the message box sets its path, so no extra model call is needed to choose one. A local request first fits the conversation into the window, then answers. A CLI request goes to that CLI and nothing else. If a request fails, Synapse shows the error. It never repeats the request or switches to another provider.
@@ -135,6 +137,7 @@ Each request is one JSON line with an `id` and an `op`. The engine answers with 
 | `usage` | Token counts for a number of `days` or one `thread` |
 | `limits` | Ask one enabled CLI, the `provider`, for its plan limits |
 | `probe` | CLI sign-in |
+| `history` | Send `task` to read its runs, steps and approvals, oldest first. |
 | `files`, `preview`, `test`, `apply` | Source files, patch review |
 
 `phase`, `text` and `context` events report progress. `done`, `stopped` and `error` end a request. Those three carry `usage`, `context` and `seconds` for a reply, so a stopped or failed request is still counted.

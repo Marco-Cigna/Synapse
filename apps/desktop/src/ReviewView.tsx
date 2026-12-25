@@ -23,12 +23,14 @@ const suiteFor = (patch: string) =>
       : "npm";
 
 export function ReviewView({
+  stored,
   task,
   save,
   back,
   feedback,
   notify,
 }: {
+  stored: () => Promise<void>;
   task: Task;
   save: (r: Review) => void;
   back: () => void;
@@ -58,13 +60,22 @@ export function ReviewView({
     if (confirm === "test") runningSuites.set(r.id, suite);
     setSubmitting(true);
     try {
-      const data = await request(confirm, {
+      await stored();
+      const { warning, ...data } = await request(confirm, {
+        task: task.id,
+        thread: task.thread,
         confirmed: confirm,
         review: r.id,
         suite,
       });
       save(data);
-      notify(data.branch ? "Created " + data.branch : data.check);
+      notify(
+        warning
+          ? Error(warning)
+          : data.branch
+            ? "Created " + data.branch
+            : data.check,
+      );
     } catch (e) {
       if (confirm === "test")
         save({

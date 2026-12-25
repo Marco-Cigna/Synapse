@@ -486,25 +486,32 @@ function Desktop({ data }: { data: Init }) {
     const measured = (c: Context, turns = 2) => ({
       context: { ...c, provider: id, at: o.thread.messages.length + turns },
     });
-    update((w) => ({
-      ...w,
-      current: tid,
-      threads: w.threads.map((t) =>
-        t.id === tid
-          ? {
-              ...t,
-              provider: o.again ? t.provider : id,
-              title: t.messages.length
-                ? t.title
-                : t.title === "New conversation"
-                  ? o.text.trim().split("\n")[0].slice(0, 64)
-                  : t.title,
-              messages: [...t.messages, user, bot],
-            }
-          : t,
-      ),
-    }));
-    if (o.task) taskEdit(o.task, { status: "Running" });
+    const subject = o.task ?? list.find((t) => t.thread === tid);
+    const append = () =>
+      update((w) => ({
+        ...w,
+        current: tid,
+        threads: w.threads.map((t) =>
+          t.id === tid
+            ? {
+                ...t,
+                provider: o.again ? t.provider : id,
+                title: t.messages.length
+                  ? t.title
+                  : t.title === "New conversation"
+                    ? o.text.trim().split("\n")[0].slice(0, 64)
+                    : t.title,
+                messages: [...t.messages, user, bot],
+              }
+            : t,
+        ),
+      }));
+    if (subject)
+      flushSync(() => {
+        append();
+        if (o.task) taskEdit(o.task, { status: "Running" });
+      });
+    else append();
     if (!o.task && !o.again) edit((d) => ({ ...d, [tid]: "" }));
     if (!o.again) reason(false);
     close();
@@ -520,12 +527,14 @@ function Desktop({ data }: { data: Init }) {
       result: any = {},
       error = "";
     try {
+      if (subject) await stored();
       result = await request(
         "generate",
         {
           provider: id,
           rev,
           thread: tid,
+          task: subject?.id,
           project: o.thread.project,
           currentText:
             id === "claude" && cfg.cli[id].keepWarm && o.share
@@ -1002,6 +1011,7 @@ function Desktop({ data }: { data: Init }) {
         {page === "Review" && task?.review && (
           <ReviewView
             key={task.review.id}
+            stored={stored}
             task={task}
             save={(r) =>
               taskEdit(task, {
@@ -1128,6 +1138,10 @@ function Desktop({ data }: { data: Init }) {
       {["edit", "new", "task", "patch", "attach"].includes(modal) && (
         <Form
           kind={modal}
+          stored={stored}
+          thread={task?.thread ?? thread.id}
+          task={task?.id}
+          notify={notify}
           project={project}
           cfg={cfg}
           value={value}

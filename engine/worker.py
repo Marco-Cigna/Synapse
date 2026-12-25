@@ -18,7 +18,7 @@ for key in list(os.environ):
 from profiles import DATA, RUNTIMES, Settings, Event, current, stored, update
 from inference import Runtime
 from lifetime import awake, guard_children
-import agents, quota, review, store, usage, workflow
+import agents, records, quota, review, store, usage, workflow
 from pydantic import ValidationError
 
 write_lock = threading.Lock()
@@ -73,7 +73,8 @@ def scope_of(req):
 
 
 @awake()
-def generate(req, cfg, send):
+def generate(req, cfg, send, step=None):
+    failure = None
     began = time.perf_counter()
     # The runner fills stats as it goes, so a stopped or failed turn still counts.
     name, stats, extra = req.get("provider"), {}, {}
@@ -95,6 +96,7 @@ def generate(req, cfg, send):
         )
         status = "stopped" if stop.is_set() else "done"
     except Exception as e:
+        failure = e
         status = "stopped" if stop.is_set() else "error"
         if status == "error":
             known = isinstance(e, (OSError, RuntimeError, ValueError, MemoryError))
@@ -115,6 +117,7 @@ def generate(req, cfg, send):
             )
         except sqlite3.Error:
             extra["warning"] = "Token usage was not saved. Check free disk space."
+    finish(step, status, extra, seconds=seconds, reported=stats, error=failure)
     keys = ("context", "first", "cliTiming", "truncated", "dropped")
     send(
         status,
@@ -157,10 +160,85 @@ def deleted(*notes):
     return {"warning": " ".join(["Deleted.", *left]) if left else None}
 
 
+def begin(db, req, rev):
+    op = req["op"]
+    task = req.get("task")
+    if op in ("probe", "compact") or (op == "generate" and task is None):
+        return None
+    kind = {"generate": "answer", "test": "check"}.get(op, op)
+    key = req.get("review") if op in ("test", "apply") else None
+    try:
+        thread = req["thread"]
+        goal = None
+        if task is not None:
+            saved = db.execute(
+                """SELECT json_extract(payload,'$.thread'), json_extract(payload,'$.brief'),
+                json_extract(payload,'$.review.id') FROM items WHERE kind='tasks' AND id=?""",
+                (task,),
+            ).fetchone()
+            if not saved:
+                raise ValueError("This task has not been saved yet.")
+            owner, goal, review_id = saved
+            if owner != thread:
+                raise ValueError("This task belongs to another conversation.")
+            if key and review_id != key:
+                raise ValueError("This review does not belong to this task.")
+        if key:
+            runs = records.history(db, review=key)["runs"]
+        elif task:
+            runs = records.history(db, task=task)["runs"]
+        else:
+            runs = [
+                r
+                for r in records.history(db, threads=[thread])["runs"]
+                if not r["task"]
+            ]
+        last = runs[-1] if runs else None
+        if last and (last["thread"] != thread or last["task"] not in (None, task)):
+            raise ValueError("This run belongs to another task or conversation.")
+        if last and (
+            key or last["status"] == "interrupted" or (task and op == "preview")
+        ):
+            run = last["id"]
+        else:
+            run = records.start_run(
+                db, thread, task=task, goal=goal, provider=req.get("provider"), rev=rev
+            )
+        return records.start_step(
+            db,
+            run,
+            kind,
+            task=task,
+            review=key,
+            suite=req.get("suite") if op == "test" else None,
+        )
+    except (sqlite3.Error, ValueError, OSError, KeyError) as e:
+        raise ValueError(f"Could not save the run. Nothing started. {e}") from e
+
+
+def finish(step, status, data, **details):
+    if step is None:
+        return
+    try:
+        db = store.connect(DATA)
+        try:
+            records.finish_step(
+                db, step, "failed" if status == "error" else status, **details
+            )
+        finally:
+            db.close()
+    except Exception:
+        warning = "The run result could not be saved. Check free disk space."
+        field = "message" if status == "error" else "warning"
+        data[field] = (data.get(field, "") + " " + warning).strip()
+
+
 def request(req, db, send):
     global running
     op = req.get("op")
     busy = running is not None and running.is_alive()
+    if op == "history":
+        return records.history(db, task=req["task"])
     if op == "save":
         store.sync(db, req["order"], req["changed"])
         return {}
@@ -240,7 +318,9 @@ def request(req, db, send):
                 raise ValueError("Save CLI settings before testing")
             cfg = Settings.model_validate(req["draft"])
         stop.clear()
-        running = threading.Thread(target=generate, args=(req, cfg, send), daemon=True)
+        running = threading.Thread(
+            target=generate, args=(req, cfg, send, begin(db, req, rev)), daemon=True
+        )
         running.start()
         return None
     if op in ("probe", "preview", "test", "apply"):
@@ -249,8 +329,12 @@ def request(req, db, send):
         if op == "test":
             stop.clear()
 
+        step = begin(db, req, rev)
+
         @awake()
         def perform():
+            began = time.perf_counter()
+            status, failure = "done", None
             try:
                 if op == "probe":
                     result = agents.check(req["provider"])
@@ -259,13 +343,21 @@ def request(req, db, send):
                 elif op == "test":
                     result = review.change(req["review"], op, req.get("suite"), stop)
                     if not result["tested"]:
-                        send("stopped", **result)
-                        return
+                        status = "stopped"
                 else:
                     result = review.change(req["review"], op)
-                send("done", **result)
             except Exception as e:
-                send("error", message=str(e)[:800])
+                status, failure, result = "error", e, {"message": str(e)[:800]}
+            finish(
+                step,
+                status,
+                result,
+                seconds=time.perf_counter() - began,
+                error=failure,
+                review=result.get("id"),
+                tree=result.get("tree"),
+            )
+            send(status, **result)
 
         running = threading.Thread(target=perform, daemon=True)
         running.start()
@@ -277,6 +369,7 @@ def main():
     guard_children()
     try:
         db = store.initdb()
+        records.interrupt(db)
     except (OSError, sqlite3.Error) as e:
         sys.exit(f"The conversation database could not be opened: {e}")
     except ValueError as e:

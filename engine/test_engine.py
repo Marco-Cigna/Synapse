@@ -25,6 +25,9 @@ class EngineTests(unittest.TestCase):
             self.assertTrue(previous)
 
     def test_sleep_request_ends_with_work(self):
+        self.enterContext(patch.object(worker, "DATA", self.root))
+        with self.db:
+            self.db.execute("INSERT INTO items VALUES('threads','t','{}')")
         with (
             patch.object(
                 lifetime.kernel,
@@ -57,7 +60,8 @@ class EngineTests(unittest.TestCase):
                         "op": op,
                         "rev": 1,
                         "confirmed": op,
-                        "review": "r",
+                        "thread": "t",
+                        "review": "a" * 32,
                         "path": ".",
                         "patch": "",
                         "provider": "local",

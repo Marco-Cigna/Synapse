@@ -55,7 +55,12 @@ class ReviewTests(unittest.TestCase):
         self.worktrees = self.root / "worktrees"
         self.slow = self.worktrees / "slow"
         self.slow.touch()
-        return dict(op="test", confirmed="test", review=key, suite="python")
+        self.enterContext(patch.object(worker, "DATA", self.root))
+        db = store.initdb(self.root)
+        with db:
+            db.execute("INSERT INTO items VALUES('threads','t','{}')")
+        db.close()
+        return dict(thread="t", op="test", confirmed="test", review=key, suite="python")
 
     def processes(self):
         handles = []
