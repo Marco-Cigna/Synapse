@@ -8,7 +8,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::Mutex,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -17,6 +17,119 @@ struct Worker {
     input: ChildStdin,
 }
 struct Bridge(Mutex<Option<Worker>>);
+
+struct Run {
+    worker: u32,
+    id: String,
+    action: &'static str,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct Activity {
+    runs: Vec<Run>,
+    asking: bool,
+}
+
+impl Activity {
+    fn start(&mut self, worker: u32, message: &Value) {
+        let action = match message["op"].as_str() {
+            Some("generate") => "Writing a reply",
+            Some("compact") => "Compacting a conversation",
+            Some("preview") => "Preparing a preview",
+            Some("test") => "Running a project check",
+            Some("apply") => "Applying changes",
+            _ => return,
+        };
+        if let Some(id) = message["id"].as_str() {
+            self.runs.push(Run {
+                worker,
+                id: id.into(),
+                action,
+                started: Instant::now(),
+            });
+        }
+    }
+
+    fn end(&mut self, worker: u32, id: &Value) -> bool {
+        let Some(index) = self
+            .runs
+            .iter()
+            .position(|r| r.worker == worker && id == &r.id)
+        else {
+            return false;
+        };
+        self.runs.remove(index).started.elapsed() > Duration::from_secs(10)
+    }
+}
+
+fn flash(hwnd: *mut std::ffi::c_void, start: bool) {
+    #[repr(C)]
+    struct Flash {
+        size: u32,
+        hwnd: *mut std::ffi::c_void,
+        flags: u32,
+        count: u32,
+        timeout: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FlashWindowEx(info: *const Flash) -> i32;
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    }
+    unsafe {
+        if !start || GetForegroundWindow() != hwnd {
+            FlashWindowEx(&Flash {
+                size: size_of::<Flash>() as u32,
+                hwnd,
+                flags: if start { 2 } else { 0 },
+                count: 1,
+                timeout: 0,
+            });
+        }
+    }
+}
+
+fn close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
+    let state = window.state::<Mutex<Activity>>();
+    let Ok(mut activity) = state.lock() else {
+        return;
+    };
+    let Some(run) = activity.runs.first() else {
+        return;
+    };
+    api.prevent_close();
+    if activity.asking {
+        return;
+    }
+    let action = run.action;
+    let id = run.id.clone();
+    activity.asking = true;
+    let window = window.clone();
+    thread::spawn(move || {
+        let answer = rfd::MessageDialog::new()
+            .set_parent(&window)
+            .set_title("Close Synapse?")
+            .set_description(format!(
+                "{action}. Closing Synapse will interrupt this work."
+            ))
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                "Keep working".into(),
+                "Close Synapse".into(),
+            ))
+            .show();
+        let state = window.state::<Mutex<Activity>>();
+        if let Ok(mut activity) = state.lock() {
+            activity.asking = false;
+            if answer == rfd::MessageDialogResult::Custom("Close Synapse".into())
+                && activity.runs.iter().all(|r| r.id == id)
+            {
+                drop(activity);
+                let _ = window.destroy();
+            }
+        };
+    });
+}
 /// The update that was found, and its installer once it is downloaded.
 #[derive(Default)]
 struct Found(Mutex<Option<(Update, Vec<u8>)>>);
@@ -75,6 +188,7 @@ fn launch(app: AppHandle) -> Result<Worker, String> {
     let input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let errors = child.stderr.take().unwrap();
+    let worker = child.id();
     // The last line of a Python traceback names the fault, such as a missing package.
     let fault = thread::spawn(move || {
         BufReader::new(errors)
@@ -88,8 +202,26 @@ fn launch(app: AppHandle) -> Result<Worker, String> {
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                if matches!(event["kind"].as_str(), Some("done" | "error" | "stopped")) {
+                    let notify = app
+                        .state::<Mutex<Activity>>()
+                        .lock()
+                        .is_ok_and(|mut activity| activity.end(worker, &event["id"]));
+                    if notify {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = app.run_on_main_thread(move || {
+                                if let Ok(hwnd) = window.hwnd() {
+                                    flash(hwnd.0, true);
+                                }
+                            });
+                        }
+                    }
+                }
                 let _ = app.emit("synapse", event);
             }
+        }
+        if let Ok(mut activity) = app.state::<Mutex<Activity>>().lock() {
+            activity.runs.retain(|run| run.worker != worker);
         }
         let reason = fault.join().unwrap_or_default();
         let _ = app.emit("synapse", json!({"kind":"offline","reason":reason}));
@@ -119,7 +251,18 @@ async fn request(app: AppHandle, message: Value) -> Result<(), String> {
         if state.is_none() {
             *state = Some(launch(app.clone())?);
         }
-        writeln!(state.as_mut().unwrap().input, "{line}").map_err(|e| e.to_string())
+        let worker = state.as_mut().unwrap();
+        let activity = app.state::<Mutex<Activity>>();
+        activity
+            .lock()
+            .map_err(|e| e.to_string())?
+            .start(worker.child.id(), &message);
+        writeln!(worker.input, "{line}").map_err(|e| {
+            if let Ok(mut activity) = activity.lock() {
+                activity.end(worker.child.id(), &message["id"]);
+            }
+            e.to_string()
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -316,7 +459,7 @@ fn tidy(app: &str) {
 }
 /// The engine stops when its input closes, and stops everything it started.
 fn finish(app: &AppHandle) {
-    if let Ok(mut slot) = app.state::<Bridge>().0.lock() {
+    if let Ok(mut slot) = app.state::<Bridge>().0.try_lock() {
         if let Some(Worker { mut child, input }) = slot.take() {
             drop(input);
             for _ in 0..40 {
@@ -340,6 +483,16 @@ fn main() {
             }
         }))
         .manage(Bridge(Mutex::new(None)))
+        .manage(Mutex::new(Activity::default()))
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => close_requested(window, api),
+            tauri::WindowEvent::Focused(true) => {
+                if let Ok(hwnd) = window.hwnd() {
+                    flash(hwnd.0, false);
+                }
+            }
+            _ => {}
+        })
         .manage(Found::default())
         .invoke_handler(tauri::generate_handler![
             request,
@@ -371,6 +524,26 @@ fn main() {
             }
         });
 }
+#[cfg(test)]
+#[test]
+fn only_long_runs_signal_once_for_the_matching_worker() {
+    let mut activity = Activity::default();
+    activity.start(1, &json!({"op": "list", "id": "idle"}));
+    assert!(activity.runs.is_empty());
+    for op in ["generate", "compact", "preview", "test", "apply"] {
+        let message = json!({"op": op, "id": op});
+        activity.start(1, &message);
+        assert!(!activity.end(2, &message["id"]));
+        assert!(!activity.end(1, &json!("other")));
+        activity.runs[0].started -= Duration::from_secs(11);
+        assert!(activity.end(1, &message["id"]));
+        assert!(!activity.end(1, &message["id"]));
+        activity.start(1, &message);
+        assert!(!activity.end(1, &message["id"]));
+        assert!(activity.runs.is_empty());
+    }
+}
+
 #[cfg(test)]
 mod link_tests {
     use super::validate_link;

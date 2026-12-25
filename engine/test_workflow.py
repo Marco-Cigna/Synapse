@@ -293,6 +293,21 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("text", [kind for kind, _ in events])
         self.assert_only("antigravity")
 
+    def test_only_recorded_work_needs_a_decision_after_closing(self):
+        save_task(self.db)
+        for op in ("generate", "compact"):
+            self.assertIsNone(worker.begin(self.db, dict(op=op, thread="t"), None))
+        worker.recover(self.db)
+        self.assertEqual(records.history(self.db, threads=["t"])["runs"], [])
+        self.assertEqual(records.interruptions(self.db), [])
+
+        preview = dict(op="preview", thread="t")
+        worker.begin(self.db, preview, None, preview_id="a" * 32)
+        worker.recover(self.db)
+        (step,) = records.interruptions(self.db)
+        self.assertEqual(step["kind"], "preview")
+        self.assertIsNone(step["task"])
+
     def test_compacting_stays_local(self):
         turns = [
             {"role": role, "content": "word " * 50}
