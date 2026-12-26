@@ -1554,6 +1554,7 @@ dialog select {
 @media (max-width: 950px) {
   .shell {
     grid-template-columns: 56px minmax(0, 1fr);
+    transition: none;
   }
   .shell:not(.rail) .sidebar {
     position: fixed;
