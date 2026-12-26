@@ -32,6 +32,9 @@ export type ModelFit = {
     use: string;
   }[];
 };
+export type BugDetails = {
+  text: string;
+};
 export type Settings = {
   version: number;
   default: string;

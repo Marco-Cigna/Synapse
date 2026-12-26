@@ -8,7 +8,14 @@ Everything Synapse stores is in one folder on your PC, `%LOCALAPPDATA%\app.synap
 |---|---|
 | `synapse.sqlite` | Conversations, notes, projects, tasks and their runs, settings and token counts |
 | `synapse.previous.sqlite` | The same, from before the last update that changed the database |
+| `synapse.log` | Small diagnostic log: request time, Synapse version, request type, duration, outcome, error type, and the exit code and safe diagnostic lines of a failed program (stays below 1 MB; oldest entries go first) |
 | `worktrees` | For each patch review: the patch, its test output and a copy of the project |
+
+## Diagnostic log
+
+`synapse.log` records only technical details needed to investigate a failure (routine successful status polls are omitted). It never holds prompts, replies, titles, project or file names, environment values, accounts or session IDs. Any reference to your home folder appears as `%USERPROFILE%`, and unrecognised lines of error output are omitted.
+
+**Settings → About & updates → Copy details for a bug report** shows Synapse, Windows, llama.cpp and enabled CLI versions (disabled CLIs are not started or checked), total and free memory, graphics devices and the last log entries so you can review them before copying. Nothing is sent anywhere.
 
 ## Export
 
@@ -60,7 +67,7 @@ Every change is [tested in both directions](../tools/rollback.py) against each e
 
 ## Uninstall
 
-Uninstalling removes the program and keeps your data. If you select **Delete the application data**, `%LOCALAPPDATA%\app.synapse.workspace` goes as well, with your conversations and the llama.cpp builds in it. A data folder in another place is never removed. Delete it yourself.
+Uninstalling removes the program and keeps your data. If you select **Delete the application data**, `%LOCALAPPDATA%\app.synapse.workspace` goes as well, including your conversations, `synapse.log` and the llama.cpp builds in it. Deleting the data folder removes `synapse.log` too. A data folder in another place is never removed. Delete it yourself.
 
 ## Changing what is stored
 

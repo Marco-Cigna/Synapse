@@ -254,6 +254,25 @@ export async function respond(
   if (op === "init") return structuredClone(state);
   if (op === "fit")
     return { total: 16384, free: 2048, minimum: 3257, cards: [], models: [] };
+  if (op === "details")
+    return {
+      text: [
+        "Synapse: preview",
+        "Windows: Sample browser preview",
+        "Memory: 16,384 MiB total, 6,144 MiB free",
+        "Graphics:",
+        "- Vulkan: Sample GPU (8,192 MiB total, 6,144 MiB free)",
+        "llama.cpp:",
+        "- Vulkan: 13529",
+        "- CUDA: not installed",
+        "CLIs:",
+        "- Codex: disabled (not checked)",
+        "- Claude Code: disabled (not checked)",
+        "- Antigravity: disabled (not checked)",
+        "",
+        "Recent log entries: none",
+      ].join("\n"),
+    };
   if (op === "settings") {
     previous = state.settings;
     state.settings = arg.settings;

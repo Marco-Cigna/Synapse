@@ -2,11 +2,13 @@
 
 import json
 import re
+import subprocess
 from datetime import datetime
 from threading import Event
 
 import agents
 import codex_stream
+import log
 from cli_transport import CliProcess
 from inference import cleanenv
 from usage import number
@@ -32,7 +34,9 @@ def codex():
     command = codex_stream.command(agents.binary("codex"))
     with (
         agents.empty_folder() as folder,
-        CliProcess(command, folder, cleanenv(agents.NETWORK), 30) as process,
+        CliProcess(
+            command, folder, cleanenv(agents.NETWORK), 30, program="codex"
+        ) as process,
     ):
         answer = codex_stream.limits(process, Event())
     buckets = answer.get("rateLimitsByLimitId") or {"codex": answer["rateLimits"]}
@@ -46,11 +50,26 @@ def codex():
                 yield scope, length(minutes), used, window.get("resetsAt")
 
 
+def _probe_stdout(name, *command):
+    r = agents.probe(name, *command, timeout=30)
+    if r.returncode != 0:
+        lines = tuple(r.stderr.decode("utf-8", "replace").splitlines())
+        raise log.attach(
+            ValueError(
+                f"{NAMES[name]} limits could not be refreshed. Try again later, or update the CLI if this keeps happening."
+            ),
+            program=name,
+            exit_code=r.returncode,
+            stderr=lines,
+        )
+    return r.stdout
+
+
 def claude():
     # Claude Code answers /usage itself. The model does not exist, so if the command ever
     # reached Claude as a prompt, it would be refused instead of using up the plan.
     command = (*agents.CLAUDE, "--model", "none", "/usage")
-    lines = agents.probe("claude", *command, timeout=30).stdout.splitlines()
+    lines = _probe_stdout("claude", *command).splitlines()
     event = json.loads(next(x for x in lines if b'"usage_report"' in x))
     for row in event["usage_report"]["rate_limits"]["limits"]:
         only = row.get("scope") or {}
@@ -60,7 +79,7 @@ def claude():
 
 
 def antigravity():
-    output = agents.probe("antigravity", "usage", "--json", timeout=30).stdout
+    output = _probe_stdout("antigravity", "usage", "--json")
     for group in json.loads(output)["command"]["data"]["groups"]:
         scope = re.sub(r"\s+models$", "", group["name"], flags=re.I)
         for bucket in group["buckets"]:
@@ -95,16 +114,75 @@ def read(name):
     """Rows for the limits table. Empty when the account has no plan limits."""
     account = agents.check(name, include_version=False)
     if not account["ready"]:
-        raise SignedOut(f"{NAMES[name]} needs a sign-in. Check it in Settings.")
+        outcome = agents.last_probe_outcome(name)
+        if outcome is None or outcome["kind"] == "signed_out":
+            exc = SignedOut(f"{NAMES[name]} needs a sign-in. Check it in Settings.")
+            if outcome is not None:
+                log.attach(
+                    exc,
+                    program=name,
+                    exit_code=outcome["rc"],
+                    stderr=outcome["stderr"],
+                )
+            raise exc
+        kind = outcome["kind"]
+        rc = outcome["rc"]
+        lines = outcome["stderr"]
+        err_type = outcome["error_type"]
+        if kind == "missing":
+            msg = f"{NAMES[name]} CLI is missing. Check your installation in Settings."
+        elif kind == "timeout":
+            msg = f"Could not check {NAMES[name]} sign-in because the status command timed out. {log.DETAILS_HINT}"
+        elif kind == "parse":
+            msg = f"Could not check {NAMES[name]} sign-in (unexpected status output). {log.DETAILS_HINT}"
+        else:
+            msg = log.diagnose(
+                name,
+                rc,
+                lines,
+                fallback=f"Could not check {NAMES[name]} sign-in. {log.DETAILS_HINT}",
+            )
+        raise log.attach(
+            ValueError(msg),
+            program=name,
+            exit_code=rc,
+            stderr=lines,
+            error_type=err_type,
+        )
     if not account["plan"]:
         return []
+    refresh_msg = f"{NAMES[name]} limits could not be refreshed. Try again later, or update the CLI if this keeps happening."
     try:
         found = list(READERS[name]())
         rows = [row(*x) for x in found if number(x[2]) is not None]
-    except Exception:
-        found, rows = True, []
-    if found and not rows:
-        raise ValueError(
-            f"{NAMES[name]} limits could not be refreshed. Try again later, or update the CLI if this keeps happening."
+    except subprocess.TimeoutExpired as exc:
+        raw = exc.stderr or b""
+        lines = tuple(
+            (
+                raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            ).splitlines()
         )
+        raise log.attach(
+            ValueError(refresh_msg),
+            program=name,
+            exit_code=None,
+            stderr=lines,
+            error_type="TimeoutExpired",
+        ) from None
+    except Exception as exc:
+        prog = getattr(exc, "log_program", None) or name
+        code = getattr(exc, "log_exit_code", None)
+        lines = getattr(exc, "log_stderr", ()) or ()
+        structured = getattr(exc, "log_structured", ()) or ()
+        err_type = getattr(exc, "log_error_type", None) or log.safe_error_type(exc)
+        raise log.attach(
+            ValueError(refresh_msg),
+            program=prog,
+            exit_code=code,
+            stderr=lines,
+            structured=structured,
+            error_type=err_type,
+        ) from None
+    if found and not rows:
+        raise log.attach(ValueError(refresh_msg), program=name)
     return rows

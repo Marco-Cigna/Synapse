@@ -16,7 +16,8 @@ Desktop window (Tauri, React)
 Engine (Python, LangChain, LangGraph)
    ├─ llama-server.exe on 127.0.0.1    local models
    ├─ codex, claude or agy             only after you allow it
-   └─ synapse.sqlite                   conversations, settings, token counts
+   ├─ synapse.sqlite                   conversations, settings, token counts
+   └─ synapse.log                      bounded local diagnostic log (< 1 MB)
 ```
 
 The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
@@ -74,7 +75,7 @@ Each CLI process starts in an empty temporary folder. The CLI receives basic Win
 
 If a CLI reports that your quota is used up, Synapse shows an error and marks a task as failed. **Usage** lists the [plan limits](CONTEXT.md#what-each-provider-reports) of each enabled CLI. Reading them sends no prompt. Claude Code answers `/usage` itself, and Synapse names a model that does not exist, so the command cannot use up your plan.
 
-Expand the duration beside a CLI reply to see [sign-in, startup and response times](PERFORMANCE.md#local-cli-response-times). Version detection runs only during **Check sign-in** in Settings.
+Expand the duration beside a CLI reply to see [sign-in, startup and response times](PERFORMANCE.md#local-cli-response-times). Version detection runs only during **Check sign-in** in Settings and, for enabled CLIs, when collecting **Copy details for a bug report**.
 
 ### Keeping a CLI ready
 
@@ -149,6 +150,7 @@ Each request is one JSON line with an `id` and an `op`. The engine answers with 
 | `usage` | Token counts for a number of `days` or one `thread` |
 | `limits` | Ask one enabled CLI, the `provider`, for its plan limits |
 | `probe` | CLI sign-in |
+| `details` | Synapse, Windows, llama.cpp and enabled CLI versions (disabled CLIs are not started), total and free memory, graphics devices and recent safe log entries for a bug report. Shown in About before copying; never sent anywhere. |
 | `history` | Send `task` to read its runs, steps and approvals, oldest first. |
 | `files`, `preview`, `test` | Read source files, create a detached patch preview or run a confirmed check. Starting a check withdraws approval. |
 | `review` | Send the review ID as `review` to refresh the engine's verification and approval state. |

@@ -20,7 +20,7 @@ for key in list(os.environ):
 from profiles import DATA, RUNTIMES, Settings, Event, current, stored, update
 from inference import Runtime
 from lifetime import awake, guard_children
-import agents, fit, records, quota, review, store, usage, workflow
+import agents, fit, log, records, quota, review, store, usage, workflow
 from pydantic import ValidationError
 
 write_lock = threading.Lock()
@@ -28,6 +28,7 @@ stop = threading.Event()
 closing_engine = threading.Event()
 runtime = Runtime()
 running = None
+started = False
 checking = {name: threading.Lock() for name in quota.READERS}
 checked = {}  # When each CLI was last asked for its limits, and the fault if it failed.
 
@@ -76,68 +77,82 @@ def scope_of(req):
 
 
 @awake()
-def generate(req, cfg, send, step=None):
+def generate(req, cfg, send, step=None, folder=None, activity_token=None):
     failure = None
     began = time.perf_counter()
     # The runner fills stats as it goes, so a stopped or failed turn still counts.
     name, stats, extra = req.get("provider"), {}, {}
+    owned_token = runtime.begin_activity() if activity_token is None else activity_token
     try:
-        state = job_of(req)
-        send("phase", label="Starting runner")
-        workflow.graph().invoke(
-            state,
-            context=workflow.Run(
-                cfg,
-                runtime,
-                stats,
-                send,
-                stop,
-                scope=scope_of(req),
-                current=req.get("currentText"),
-                began=began,
-            ),
-        )
-        status = "stopped" if stop.is_set() else "done"
-    except Exception as e:
-        failure = e
-        status = "stopped" if stop.is_set() else "error"
-        if status == "error":
-            known = isinstance(e, (OSError, RuntimeError, ValueError, MemoryError))
-            extra["message"] = str(e)[:500] if known else type(e).__name__
-    seconds = round(time.perf_counter() - began, 2)
-    if "model" in stats:
         try:
-            usage.record(
-                DATA,
-                stats,
-                provider=name,
-                model=stats["model"],
-                cloud=name in cfg.cli,
-                kind="test" if req.get("draft") else req.get("op", "generate"),
-                thread=str(req.get("thread", "")),
-                status=status,
-                seconds=seconds,
+            state = job_of(req)
+            send("phase", label="Starting runner")
+            workflow.graph().invoke(
+                state,
+                context=workflow.Run(
+                    cfg,
+                    runtime,
+                    stats,
+                    send,
+                    stop,
+                    scope=scope_of(req),
+                    current=req.get("currentText"),
+                    began=began,
+                ),
             )
-        except sqlite3.Error:
-            extra["warning"] = "Token usage was not saved. Check free disk space."
-    finish(step, status, extra, seconds=seconds, reported=stats, error=failure)
-    keys = ("context", "first", "cliTiming", "truncated", "dropped")
-    send(
-        status,
-        loaded=runtime.loaded(),
-        seconds=seconds,
-        usage={k: stats[k] for k in (*usage.COUNTS, "model") if k in stats},
-        **{k: stats[k] for k in keys if k in stats},
-        **extra,
-    )
+            status = "stopped" if stop.is_set() else "done"
+        except Exception as e:
+            failure = e
+            status = "stopped" if stop.is_set() else "error"
+            if status == "error":
+                known = isinstance(e, (OSError, RuntimeError, ValueError, MemoryError))
+                extra["message"] = str(e)[:500] if known else type(e).__name__
+        seconds = round(time.perf_counter() - began, 2)
+        if "model" in stats:
+            try:
+                usage.record(
+                    DATA,
+                    stats,
+                    provider=name,
+                    model=stats["model"],
+                    cloud=name in cfg.cli,
+                    kind="test" if req.get("draft") else req.get("op", "generate"),
+                    thread=str(req.get("thread", "")),
+                    status=status,
+                    seconds=seconds,
+                )
+            except sqlite3.Error:
+                extra["warning"] = "Token usage was not saved. Check free disk space."
+        finish(step, status, extra, seconds=seconds, reported=stats, error=failure)
+        log.record(
+            req.get("op", "generate"),
+            (time.perf_counter() - began) * 1000,
+            status,
+            error=failure,
+            folder=folder if folder is not None else log.folder_of(None, DATA, started),
+        )
+        keys = ("context", "first", "cliTiming", "truncated", "dropped")
+        send(
+            status,
+            loaded=runtime.loaded(),
+            seconds=seconds,
+            usage={k: stats[k] for k in (*usage.COUNTS, "model") if k in stats},
+            **{k: stats[k] for k in keys if k in stats},
+            **extra,
+        )
+    finally:
+        runtime.end_activity(owned_token)
 
 
 def enabled(cfg):
     return [name for name, cli in cfg.cli.items() if cli.enabled and not cfg.localOnly]
 
 
-def limits(name, send):
+def limits(name, send, folder=None):
     """Ask a CLI for its plan limits, at most once a minute."""
+    began = time.perf_counter()
+    dest = folder if folder is not None else log.folder_of(None, DATA, started)
+    cached_fault = False
     try:
         with checking[name]:
             last, fault = checked.get(name, (float("-inf"), None))
@@ -150,10 +165,31 @@ def limits(name, send):
                 except Exception as e:
                     fault = e
                 checked[name] = time.monotonic(), fault
+            elif fault is not None:
+                cached_fault = True
         if fault:
+            if cached_fault:
+                log.record(
+                    "limits",
+                    (time.perf_counter() - began) * 1000,
+                    "error",
+                    error=ValueError(str(fault)),
+                    folder=dest,
+                )
+                send("error", message=str(fault)[:500])
+                return
             raise fault
+        log.record("limits", (time.perf_counter() - began) * 1000, "done", folder=dest)
         send("done")
     except Exception as e:
+        log.record(
+            "limits",
+            (time.perf_counter() - began) * 1000,
+            "error",
+            error=e,
+            program=name,
+            folder=dest,
+        )
         send("error", message=str(e)[:500])
 
 
@@ -305,6 +341,18 @@ def request(req, db, send):
             target=fit.respond, args=(req.get("runtime"), send), daemon=True
         ).start()
         return None
+    if op == "details":
+        try:
+            _, cfg = current(db)
+            allowed_clis = tuple(enabled(cfg))
+        except Exception:
+            allowed_clis = ()
+        threading.Thread(
+            target=log.respond,
+            args=(log.folder_of(db, DATA, started) or DATA, send, allowed_clis),
+            daemon=True,
+        ).start()
+        return None
     if op == "history":
         return records.history(db, task=req["task"])
     if op == "save":
@@ -349,7 +397,8 @@ def request(req, db, send):
         name = req.get("provider")
         if name not in enabled(cfg):
             return {}
-        threading.Thread(target=limits, args=(name, send), daemon=True).start()
+        dest = log.folder_of(db, DATA, started)
+        threading.Thread(target=limits, args=(name, send, dest), daemon=True).start()
         return None
     if op == "status":
         return {"loaded": runtime.loaded(), "busy": busy}
@@ -373,7 +422,7 @@ def request(req, db, send):
         return decide(db, req)
     if op == "unload":
         agents.sessions.clear()
-        runtime.stop()
+        runtime.stop(wait=False)
         return {}
     if op == "delete":
         agents.sessions.clear()
@@ -394,10 +443,19 @@ def request(req, db, send):
                 raise ValueError("Save CLI settings before testing")
             cfg = Settings.model_validate(req["draft"])
         stop.clear()
-        running = threading.Thread(
-            target=generate, args=(req, cfg, send, begin(db, req, rev)), daemon=True
-        )
-        running.start()
+        dest = log.folder_of(db, DATA, started)
+        step = begin(db, req, rev)
+        token = runtime.begin_activity()
+        try:
+            running = threading.Thread(
+                target=generate,
+                args=(req, cfg, send, step, dest, token),
+                daemon=True,
+            )
+            running.start()
+        except BaseException:
+            runtime.end_activity(token)
+            raise
         return None
     if op in ("probe", "preview", "test", "approve", "withdraw", "review", "apply"):
         if op in ("test", "apply") and req.get("confirmed") != op:
@@ -417,13 +475,18 @@ def request(req, db, send):
                 else begin(db, req, rev, preview_id)
             )
 
+        dest = log.folder_of(db, DATA, started)
+
         @awake()
         def perform():
             began = time.perf_counter()
             status, failure = "done", None
+            probe_outcome = None
             try:
                 if op == "probe":
                     result = agents.check(req["provider"])
+                    if not result.get("ready"):
+                        probe_outcome = agents.last_probe_outcome(req["provider"])
                 elif op == "preview":
                     source = (
                         review.remove_preview(preview_id, keep_payload=True)
@@ -454,6 +517,16 @@ def request(req, db, send):
                 review=result.get("id"),
                 tree=result.get("tree"),
             )
+            log.record(
+                op,
+                (time.perf_counter() - began) * 1000,
+                status,
+                error=failure,
+                program=probe_outcome["name"] if probe_outcome else None,
+                exit_code=probe_outcome["rc"] if probe_outcome else None,
+                stderr=probe_outcome["stderr"] if probe_outcome else None,
+                folder=dest,
+            )
             send(status, **result)
 
         running = threading.Thread(target=perform, daemon=True)
@@ -463,10 +536,12 @@ def request(req, db, send):
 
 
 def main():
+    global started
     guard_children()
     try:
         db = store.initdb()
         recover(db)
+        started = True
     except (OSError, sqlite3.Error) as e:
         sys.exit(f"The conversation database could not be opened: {e}")
     except ValueError as e:
@@ -484,19 +559,42 @@ def main():
         for line in sys.stdin:
             req = json.loads(line)
             send = emit(req["id"])
+            op = req.get("op")
+            began = time.perf_counter()
             try:
                 result = request(req, db, send)
                 if result is not None:
+                    if op != "status":
+                        log.record(
+                            op,
+                            (time.perf_counter() - began) * 1000,
+                            "done",
+                            folder=DATA,
+                        )
                     send("done", **result)
-                if req.get("op") == "init":
+                if op == "init":
                     threading.Thread(target=workflow.graph, daemon=True).start()
             except ValidationError as e:
+                log.record(
+                    op,
+                    (time.perf_counter() - began) * 1000,
+                    "error",
+                    error=e,
+                    folder=DATA,
+                )
                 issue = e.errors()[0]
                 send(
                     "error",
                     message=".".join(map(str, issue["loc"])) + " " + issue["msg"],
                 )
             except Exception as e:
+                log.record(
+                    op,
+                    (time.perf_counter() - began) * 1000,
+                    "error",
+                    error=e,
+                    folder=DATA,
+                )
                 send("error", message=str(e)[:800])
     finally:
         closing_engine.set()

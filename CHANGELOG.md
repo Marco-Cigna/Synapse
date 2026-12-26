@@ -4,6 +4,7 @@
 
 Not released yet.
 
+- A small local diagnostic log in the data folder, clearer model and CLI error messages, and **Copy details for a bug report** in About & updates (shown for review before copying).
 - Each message now has its own database row. Going back to 0.1 requires [restoring a copy from before the update](docs/DATA.md#update-or-go-back).
 
 - Synapse suggests a first model based on free memory and links to the publisher for downloads.

@@ -1,6 +1,8 @@
 import os
 import time
 
+import log
+
 
 def command(exe):
     args = [exe, "app-server", "--stdio"]
@@ -14,26 +16,56 @@ def command(exe):
 def incoming(process, cancel):
     for event in process.receive(cancel):
         if "id" in event and "method" in event:
-            process.rpc(
-                id=event["id"], error={"code": -32601, "message": "Unsupported"}
-            )
+            try:
+                process.rpc(
+                    id=event["id"], error={"code": -32601, "message": "Unsupported"}
+                )
+            except OSError as exc:
+                err = process.write_failure(cancel, exc)
+                if err is not None:
+                    raise err
+                return
         else:
             yield event
     if not cancel.is_set():
-        raise ValueError("Codex stopped unexpectedly. Retry the message when ready.")
+        process.available = False
+        rc = process.process.poll()
+        raise process.failure(
+            ValueError,
+            rc=rc,
+            fallback=(
+                f"Codex stopped unexpectedly. {log.DETAILS_HINT}"
+                if rc is not None
+                else f"Codex ended the connection unexpectedly. {log.DETAILS_HINT}"
+            ),
+        )
 
 
 def request(process, cancel, method, **params):
     if cancel.is_set():
         return {}
     ident = next(process.ids)
-    process.rpc(id=ident, method=method, **({"params": params} if params else {}))
+    try:
+        process.rpc(id=ident, method=method, **({"params": params} if params else {}))
+    except OSError as exc:
+        err = process.write_failure(
+            cancel,
+            exc,
+            fallback=f"Codex could not complete {method}. {log.DETAILS_HINT}",
+        )
+        if err is not None:
+            raise err
+        return {}
     for event in incoming(process, cancel):
         if event.get("id") != ident:
             continue
         if "error" in event or not isinstance(event.get("result"), dict):
-            raise RuntimeError(
-                f"Codex rejected {method}. Check the CLI version or turn off Keep warm."
+            err = event.get("error")
+            extra = (err.get("message"),) if isinstance(err, dict) else ()
+            raise process.failure(
+                RuntimeError,
+                fallback=f"Codex rejected {method}. {log.DETAILS_HINT}",
+                structured=extra,
             )
         return event["result"]
     return {}
@@ -43,11 +75,17 @@ def connect(process, cancel):
     hello = {"name": "synapse", "version": os.environ.get("SYNAPSE_VERSION", "dev")}
     request(process, cancel, "initialize", clientInfo=hello)
     if not cancel.is_set():
-        process.rpc(method="initialized")
+        try:
+            process.rpc(method="initialized")
+        except OSError as exc:
+            err = process.write_failure(cancel, exc)
+            if err is not None:
+                raise err
 
 
 def limits(process, cancel):
     """Plan limits, read without opening a thread."""
+    process.mark_turn()
     process.deadline = time.monotonic() + process.first_timeout
     connect(process, cancel)
     return request(process, cancel, "account/rateLimits/read")
@@ -55,6 +93,7 @@ def limits(process, cancel):
 
 def open_thread(process, folder, model, cancel):
     """Open a fresh read-only thread. Codex connects to its provider as soon as it exists."""
+    process.mark_turn()
     process.deadline = time.monotonic() + process.first_timeout
     if not process.sessions:
         connect(process, cancel)
@@ -98,6 +137,7 @@ def open_thread(process, folder, model, cancel):
 
 
 def turn(process, thread, prompt, cancel):
+    process.mark_turn()
     process.deadline = time.monotonic() + process.first_timeout
     tid = thread["id"]
     result = request(
@@ -124,14 +164,29 @@ def turn(process, thread, prompt, cancel):
             if finished.get("id") != turn_id:
                 continue
             if finished.get("status") != "completed":
-                raise ValueError(
-                    "Codex did not finish the turn. Check login and quota."
+                err = finished.get("error")
+                extra = (
+                    (err.get("message"),)
+                    if isinstance(err, dict)
+                    else (err,)
+                    if isinstance(err, str)
+                    else ()
                 )
-            process.rpc(
-                method="thread/unsubscribe",
-                id=next(process.ids),
-                params={"threadId": tid},
-            )
+                raise process.failure(
+                    ValueError,
+                    fallback=f"Codex did not finish the turn. Check login and quota. {log.DETAILS_HINT}",
+                    structured=extra,
+                )
+            try:
+                process.rpc(
+                    method="thread/unsubscribe",
+                    id=next(process.ids),
+                    params={"threadId": tid},
+                )
+            except OSError:
+                process.available = False
+            else:
+                process.finish_turn()
             return
         if data.get("turnId") != turn_id:
             continue
