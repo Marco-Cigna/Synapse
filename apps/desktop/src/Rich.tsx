@@ -1,7 +1,56 @@
-import { memo, useMemo, useState, type ReactNode } from "react";
+import {
+  Component,
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Check, Copy } from "lucide-react";
 import { marked, type Token, type Tokens } from "marked";
 import { call, native } from "./state";
+
+const MAX_MARKDOWN_CHARS = 200_000;
+const MAX_MARKDOWN_LINES = 4_000;
+const MAX_HIGHLIGHT_CHARS = 65_536;
+const MAX_RENDER_DEPTH = 48;
+const PENDING_ERROR = Symbol();
+
+function isFenceClose(trimmed: string, ch: string, minLen: number): boolean {
+  let n = 0;
+  while (n < trimmed.length && trimmed[n] === ch) n++;
+  if (n < minLen) return false;
+  for (let i = n; i < trimmed.length; i++) {
+    const c = trimmed.charCodeAt(i);
+    if (c !== 32 && c !== 9 && c !== 13) return false;
+  }
+  return true;
+}
+
+function exceedsLineLimit(text: string, limit: number): boolean {
+  let lines = 0;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
+    if (++lines > limit) return true;
+  }
+  return false;
+}
+
+function isOversizedMarkdown(text: string): boolean {
+  return (
+    text.length > MAX_MARKDOWN_CHARS ||
+    exceedsLineLimit(text, MAX_MARKDOWN_LINES)
+  );
+}
+
+function parseMarkdown(text: string): Token[] | null {
+  if (isOversizedMarkdown(text)) return null;
+  try {
+    return marked.lexer(text, { gfm: true, breaks: false });
+  } catch {
+    return null;
+  }
+}
 
 export function safeUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -51,10 +100,7 @@ export function splitStreaming(text: string): {
         hasContent = true;
       }
     } else {
-      const close = trimmed.match(
-        new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`),
-      );
-      if (close) {
+      if (isFenceClose(trimmed, fenceChar, fenceLen)) {
         fenceChar = "";
         fenceLen = 0;
         splitIdx = i;
@@ -252,6 +298,9 @@ const HASH_PATTERN =
   /(#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b0x[0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
 
 export function tokenizeCode(code: string, lang: string): CodeToken[] {
+  if (code.length > MAX_HIGHLIGHT_CHARS) {
+    return [{ kind: "plain", text: code }];
+  }
   const norm = lang.trim().toLowerCase().split(/\s+/)[0] || "";
   if (norm === "diff" || norm === "patch") {
     const out: CodeToken[] = [];
@@ -278,46 +327,50 @@ export function tokenizeCode(code: string, lang: string): CodeToken[] {
     return [{ kind: "plain", text: code }];
   }
 
-  const re = new RegExp(
-    (HASH_COMMENT_LANGS.has(norm) ? HASH_PATTERN : CODE_PATTERN).source,
-    "g",
-  );
-  const tokens: CodeToken[] = [];
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(code))) {
-    if (match.index > cursor) {
-      tokens.push({ kind: "plain", text: code.slice(cursor, match.index) });
+  try {
+    const re = new RegExp(
+      (HASH_COMMENT_LANGS.has(norm) ? HASH_PATTERN : CODE_PATTERN).source,
+      "g",
+    );
+    const tokens: CodeToken[] = [];
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(code))) {
+      if (match.index > cursor) {
+        tokens.push({ kind: "plain", text: code.slice(cursor, match.index) });
+      }
+      const piece = match[0];
+      let kind = "plain";
+      if (
+        piece.startsWith("//") ||
+        piece.startsWith("/*") ||
+        (piece.startsWith("#") && HASH_COMMENT_LANGS.has(norm)) ||
+        (piece.startsWith("--") && norm === "sql")
+      ) {
+        kind = "com";
+      } else if (
+        piece.startsWith('"') ||
+        piece.startsWith("'") ||
+        piece.startsWith("`")
+      ) {
+        kind = "str";
+      } else if (/^\d/.test(piece)) {
+        kind = "num";
+      } else if (KEYWORDS.has(piece)) {
+        kind = "kw";
+      } else if (TYPES.has(piece)) {
+        kind = "typ";
+      }
+      tokens.push({ kind, text: piece });
+      cursor = match.index + piece.length;
     }
-    const piece = match[0];
-    let kind = "plain";
-    if (
-      piece.startsWith("//") ||
-      piece.startsWith("/*") ||
-      (piece.startsWith("#") && HASH_COMMENT_LANGS.has(norm)) ||
-      (piece.startsWith("--") && norm === "sql")
-    ) {
-      kind = "com";
-    } else if (
-      piece.startsWith('"') ||
-      piece.startsWith("'") ||
-      piece.startsWith("`")
-    ) {
-      kind = "str";
-    } else if (/^\d/.test(piece)) {
-      kind = "num";
-    } else if (KEYWORDS.has(piece)) {
-      kind = "kw";
-    } else if (TYPES.has(piece)) {
-      kind = "typ";
+    if (cursor < code.length) {
+      tokens.push({ kind: "plain", text: code.slice(cursor) });
     }
-    tokens.push({ kind, text: piece });
-    cursor = match.index + piece.length;
+    return tokens;
+  } catch {
+    return [{ kind: "plain", text: code }];
   }
-  if (cursor < code.length) {
-    tokens.push({ kind: "plain", text: code.slice(cursor) });
-  }
-  return tokens;
 }
 
 function CodeBlock({
@@ -384,7 +437,7 @@ export function isClosedFence(raw: string): boolean {
   const ch = open[1][0];
   const len = open[1].length;
   const last = lines[lines.length - 1].trimStart();
-  return new RegExp(`^${ch}{${len},}\\s*$`).test(last);
+  return isFenceClose(last, ch, len);
 }
 
 function splitTableRow(line: string): string[] {
@@ -428,30 +481,40 @@ function tableHasOverflowCells(table: Tokens.Table): boolean {
 function renderInline(
   tokens: Token[] | undefined,
   keyPrefix: string,
+  depth = 0,
 ): ReactNode {
   if (!tokens?.length) return null;
+  if (depth >= MAX_RENDER_DEPTH) {
+    return tokens.map((t) => ("raw" in t ? String(t.raw) : "")).join("");
+  }
   return tokens.map((token, i) => {
     const key = `${keyPrefix}-${i}`;
     switch (token.type) {
       case "text": {
         const t = token as Tokens.Text;
-        return t.tokens?.length ? renderInline(t.tokens, key) : t.text;
+        return t.tokens?.length
+          ? renderInline(t.tokens, key, depth + 1)
+          : t.text;
       }
       case "escape":
         return (token as Tokens.Escape).text;
       case "strong":
         return (
           <strong key={key}>
-            {renderInline((token as Tokens.Strong).tokens, key)}
+            {renderInline((token as Tokens.Strong).tokens, key, depth + 1)}
           </strong>
         );
       case "em":
         return (
-          <em key={key}>{renderInline((token as Tokens.Em).tokens, key)}</em>
+          <em key={key}>
+            {renderInline((token as Tokens.Em).tokens, key, depth + 1)}
+          </em>
         );
       case "del":
         return (
-          <del key={key}>{renderInline((token as Tokens.Del).tokens, key)}</del>
+          <del key={key}>
+            {renderInline((token as Tokens.Del).tokens, key, depth + 1)}
+          </del>
         );
       case "codespan":
         return <code key={key}>{(token as Tokens.Codespan).text}</code>;
@@ -475,7 +538,9 @@ function renderInline(
               openExternalLink(url);
             }}
           >
-            {link.tokens?.length ? renderInline(link.tokens, key) : label}
+            {link.tokens?.length
+              ? renderInline(link.tokens, key, depth + 1)
+              : label}
             {!exactSame && <span className="link-host"> ({url})</span>}
           </a>
         );
@@ -509,7 +574,15 @@ function renderBlocks(
   tokens: Token[],
   headingOffset: number,
   keyPrefix: string,
+  depth = 0,
 ): ReactNode {
+  if (depth >= MAX_RENDER_DEPTH) {
+    return (
+      <div className="rich-tail">
+        {tokens.map((t) => ("raw" in t ? String(t.raw) : "")).join("")}
+      </div>
+    );
+  }
   return tokens.map((token, i) => {
     const key = `${keyPrefix}-${i}`;
     switch (token.type) {
@@ -521,14 +594,14 @@ function renderBlocks(
         return renderHeading(
           h.depth,
           headingOffset,
-          renderInline(h.tokens, key),
+          renderInline(h.tokens, key, depth + 1),
           key,
         );
       }
       case "paragraph":
         return (
           <p key={key}>
-            {renderInline((token as Tokens.Paragraph).tokens, key)}
+            {renderInline((token as Tokens.Paragraph).tokens, key, depth + 1)}
           </p>
         );
       case "blockquote":
@@ -538,6 +611,7 @@ function renderBlocks(
               (token as Tokens.Blockquote).tokens,
               headingOffset,
               key,
+              depth + 1,
             )}
           </blockquote>
         );
@@ -559,7 +633,12 @@ function renderBlocks(
         const items = list.items.map((item, j) => {
           const itemKey = `${key}-i${j}`;
           const inner = item.tokens.filter((t) => t.type !== "checkbox");
-          const content = renderBlocks(inner, headingOffset, itemKey);
+          const content = renderBlocks(
+            inner,
+            headingOffset,
+            itemKey,
+            depth + 1,
+          );
           return (
             <li key={itemKey} className={item.task ? "task-item" : undefined}>
               {item.task && (
@@ -613,7 +692,7 @@ function renderBlocks(
                           : undefined
                       }
                     >
-                      {renderInline(cell.tokens, `${key}-h${c}`)}
+                      {renderInline(cell.tokens, `${key}-h${c}`, depth + 1)}
                     </th>
                   ))}
                 </tr>
@@ -630,7 +709,11 @@ function renderBlocks(
                             : undefined
                         }
                       >
-                        {renderInline(cell.tokens, `${key}-r${r}-c${c}`)}
+                        {renderInline(
+                          cell.tokens,
+                          `${key}-r${r}-c${c}`,
+                          depth + 1,
+                        )}
                       </td>
                     ))}
                   </tr>
@@ -644,7 +727,7 @@ function renderBlocks(
         const t = token as Tokens.Text;
         return (
           <span key={key}>
-            {t.tokens?.length ? renderInline(t.tokens, key) : t.text}
+            {t.tokens?.length ? renderInline(t.tokens, key, depth + 1) : t.text}
           </span>
         );
       }
@@ -660,18 +743,68 @@ function renderBlocks(
   });
 }
 
+class RichBoundary extends Component<
+  { text: string; onError?: (failed: string) => void; children: ReactNode },
+  { failedText: string | typeof PENDING_ERROR | null }
+> {
+  state: { failedText: string | typeof PENDING_ERROR | null } = {
+    failedText: null,
+  };
+
+  static getDerivedStateFromError(): {
+    failedText: string | typeof PENDING_ERROR | null;
+  } {
+    return { failedText: PENDING_ERROR };
+  }
+
+  static getDerivedStateFromProps(
+    props: { text: string },
+    state: { failedText: string | typeof PENDING_ERROR | null },
+  ): { failedText: string | typeof PENDING_ERROR | null } | null {
+    if (state.failedText === PENDING_ERROR) {
+      return { failedText: props.text };
+    }
+    if (state.failedText !== null && state.failedText !== props.text) {
+      return { failedText: null };
+    }
+    return null;
+  }
+
+  componentDidCatch() {
+    this.props.onError?.(this.props.text);
+  }
+
+  render() {
+    if (this.state.failedText !== null) {
+      return <div className="rich-tail">{this.props.text}</div>;
+    }
+    return this.props.children;
+  }
+}
+
 const SettledBlocks = memo(function SettledBlocks({
   text,
   headingOffset,
+  onFallback,
 }: {
   text: string;
   headingOffset: number;
+  onFallback?: (failed: string) => void;
 }) {
-  const tokens = useMemo(
-    () => marked.lexer(text, { gfm: true, breaks: false }),
-    [text],
-  );
-  return <>{renderBlocks(tokens, headingOffset, "b")}</>;
+  const tokens = useMemo(() => {
+    const parsed = parseMarkdown(text);
+    if (!parsed) onFallback?.(text);
+    return parsed;
+  }, [text, onFallback]);
+
+  if (!tokens) return <div className="rich-tail">{text}</div>;
+
+  try {
+    return <>{renderBlocks(tokens, headingOffset, "b")}</>;
+  } catch {
+    onFallback?.(text);
+    return <div className="rich-tail">{text}</div>;
+  }
 });
 
 export const Rich = memo(function Rich({
@@ -683,20 +816,55 @@ export const Rich = memo(function Rich({
   streaming?: boolean;
   headingOffset?: number;
 }) {
-  if (streaming) {
-    const { settled, tail } = splitStreaming(text);
+  const failedStreamPrefix = useRef<string | null>(null);
+  const recordStreamFallback = useCallback((failed: string) => {
+    failedStreamPrefix.current = failed;
+  }, []);
+
+  if (isOversizedMarkdown(text)) {
+    failedStreamPrefix.current = null;
     return (
       <div className="rich">
-        {settled && (
-          <SettledBlocks text={settled} headingOffset={headingOffset} />
-        )}
-        {tail && <div className="rich-tail">{tail}</div>}
+        <div className="rich-tail">{text}</div>
       </div>
     );
   }
+
+  if (streaming) {
+    if (
+      failedStreamPrefix.current !== null &&
+      text.startsWith(failedStreamPrefix.current)
+    ) {
+      return (
+        <div className="rich">
+          <div className="rich-tail">{text}</div>
+        </div>
+      );
+    }
+    failedStreamPrefix.current = null;
+    const { settled, tail } = splitStreaming(text);
+    return (
+      <div className="rich">
+        <RichBoundary text={text} onError={recordStreamFallback}>
+          {settled && (
+            <SettledBlocks
+              text={settled}
+              headingOffset={headingOffset}
+              onFallback={recordStreamFallback}
+            />
+          )}
+          {tail && <div className="rich-tail">{tail}</div>}
+        </RichBoundary>
+      </div>
+    );
+  }
+
+  failedStreamPrefix.current = null;
   return (
     <div className="rich">
-      <SettledBlocks text={text} headingOffset={headingOffset} />
+      <RichBoundary text={text}>
+        <SettledBlocks text={text} headingOffset={headingOffset} />
+      </RichBoundary>
     </div>
   );
 });
