@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import sys
 import tempfile
 import threading
@@ -10,6 +11,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -205,6 +207,63 @@ class CheckTests(unittest.TestCase):
                 code = check.main(["--root", str(root), "interface"])
             self.assertNotEqual(code, 0)
             self.assertIn("typecheck", buf.getvalue())
+
+    def test_interface_checks_pass_synapse_python_when_unset(self):
+        with tempfile.TemporaryDirectory(prefix="synapse-worktree-") as tmp:
+            worktree = Path(tmp)
+            target = worktree / ".venv" / "Scripts" / "python.exe"
+            for prepared in (False, True):
+                if prepared:
+                    target.parent.mkdir(parents=True)
+                    target.touch()
+                    self.assertNotEqual(str(target), sys.executable)
+                    self.assertEqual(check.resolve_python(worktree), str(target))
+
+                for override in (None, "", "custom-python.exe"):
+                    with self.subTest(prepared=prepared, override=override):
+                        with mock.patch.dict(os.environ):
+                            if override is None:
+                                os.environ.pop("SYNAPSE_PYTHON", None)
+                            else:
+                                os.environ["SYNAPSE_PYTHON"] = override
+                            checks = check.build_checks(worktree, {"interface"})
+                        self.assertTrue(checks)
+                        for item in checks:
+                            self.assertIsNotNone(item.env)
+                            self.assertEqual(
+                                item.env["SYNAPSE_PYTHON"], override or sys.executable
+                            )
+
+    def test_non_utf8_stdout_prints_unicode_failure_output(self):
+        with tempfile.TemporaryDirectory(prefix="synapse-unicode-") as tmp:
+            root = Path(tmp)
+            (root / "engine").mkdir(parents=True)
+            (root / "tools").mkdir(parents=True)
+            (root / "docs" / "profiles").mkdir(parents=True)
+            (root / "engine" / "test_unicode.py").write_text(
+                "import sys, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_fail(self):\n"
+                "        sys.stdout.buffer.write('\\u2716 opening repairs only interrupted work\\n'.encode('utf8'))\n"
+                "        self.fail('cross \\u2716 mark')\n",
+                encoding="utf8",
+            )
+            (root / "tools" / "test_install.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n",
+                encoding="utf8",
+            )
+            (root / "tools" / "rollback.py").write_text("pass\n", encoding="utf8")
+            (root / "tools" / "schemas.py").write_text("pass\n", encoding="utf8")
+
+            raw = io.BytesIO()
+            stream = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+            with redirect_stdout(stream):
+                code = check.main(["--root", str(root), "engine"])
+            stream.flush()
+            text = raw.getvalue().decode("cp1252")
+            self.assertNotEqual(code, 0)
+            self.assertIn("engine:test_unicode", text)
+            self.assertIn("opening repairs only interrupted work", text)
 
 
 if __name__ == "__main__":

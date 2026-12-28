@@ -1,14 +1,28 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { freemem, tmpdir, totalmem } from "node:os";
+import { readdir, readFile } from "node:fs/promises";
+import { freemem, totalmem } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
-import { open } from "../ui/harness.mjs";
+import {
+  checkRun,
+  compile,
+  holdAwake,
+  interrupted,
+  openTracked,
+  record,
+  register,
+  runBudget,
+  seed,
+  signal,
+  startWorker,
+  withFolder,
+  within,
+} from "./lifecycle.mjs";
 import {
   MESSAGE_MIX,
   PYTHON,
@@ -17,12 +31,13 @@ import {
   compileStreamCli,
   dbFolderBytes,
   makeWorkspace,
-  seedDatabase,
   stats,
 } from "./fixtures.mjs";
 
-const execFileAsync = promisify(execFile);
-const ACTIVE_CLEANUPS = new Set();
+const execFileAsync = (exe, args) => {
+  checkRun();
+  return promisify(execFile)(exe, args, { signal });
+};
 
 function installEventTimingProbe(eventName = "keydown") {
   const entries = [];
@@ -142,51 +157,74 @@ function installEventTimingProbe(eventName = "keydown") {
   };
 }
 
-async function openTracked(options) {
-  const app = await open(null, options);
-  const close = async () => {
-    ACTIVE_CLEANUPS.delete(close);
-    await app.close();
-  };
-  ACTIVE_CLEANUPS.add(close);
-  return { app, close };
-}
-
-function createIoPoller(pid) {
-  const ps = spawn(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-Command",
-      `while ($null -ne [Console]::In.ReadLine()) { ` +
-        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid} OR ParentProcessId=${pid}"; ` +
-        `$s = ($p | Measure-Object -Property WriteTransferCount -Sum).Sum; ` +
-        `if ($null -eq $s) { $s = 0 }; [Console]::Out.WriteLine($s) }`,
-    ],
-    { stdio: ["pipe", "pipe", "ignore"] },
-  );
-  const rl = createInterface({ input: ps.stdout });
-  const queue = [];
-  rl.on("line", (line) => {
-    const next = queue.shift();
-    if (next) next(Number(line.trim()) || 0);
+function createIoPoller(pid, worker) {
+  const failure = new AbortController();
+  function fail(error) {
+    failure.abort(error);
+    if (worker) worker.fail(error);
+    else record(error);
+  }
+  let ps, rl, reply, finishExit;
+  const exited = new Promise((resolve) => (finishExit = resolve));
+  const stopped = () => ps.exitCode != null || ps.signalCode != null;
+  let closing = false;
+  const close = register("I/O poller", async () => {
+    closing = true;
+    rl?.close();
+    if (!ps) return;
+    if (stopped()) {
+      if (worker) worker.owner.pollerUnconfirmed = false;
+      return;
+    }
+    try {
+      ps.stdin.end();
+      await within(exited, 2000, "I/O poller exit");
+    } catch (error) {
+      record(error);
+      if (!stopped()) ps.kill();
+      await within(exited, 1000, "I/O poller shutdown");
+    }
   });
-  const close = async () => {
-    ACTIVE_CLEANUPS.delete(close);
-    ps.stdin.end();
-    await Promise.race([
-      new Promise((r) => ps.once("exit", r)),
-      sleep(2000, null, { ref: false }),
-    ]);
-    ps.kill();
-  };
-  ACTIVE_CLEANUPS.add(close);
+  if (worker) worker.owner.pollerUnconfirmed = true;
+  try {
+    ps = spawn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-Command",
+        `while ($null -ne [Console]::In.ReadLine()) { ` +
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid} OR ParentProcessId=${pid}"; ` +
+          `$s = ($p | Measure-Object -Property WriteTransferCount -Sum).Sum; ` +
+          `if ($null -eq $s) { $s = 0 }; [Console]::Out.WriteLine($s) }`,
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] },
+    );
+    ps.once("exit", (code, reason) => {
+      if (worker) worker.owner.pollerUnconfirmed = false;
+      finishExit();
+      if (!closing || code !== 0 || reason)
+        fail(Error(`I/O poller exited (${reason ?? code})`));
+    });
+    for (const source of [ps, ps.stdin, ps.stdout]) source.on("error", fail);
+    rl = createInterface({ input: ps.stdout });
+    rl.on("error", fail);
+    rl.on("line", (line) => reply?.(Number(line.trim()) || 0));
+    rl.on("close", () => {
+      if (!closing) fail(Error("I/O poller output closed"));
+    });
+  } catch (error) {
+    close().catch(record);
+    throw error;
+  }
   return {
-    poll() {
-      return new Promise((resolve) => {
-        queue.push(resolve);
-        ps.stdin.write("\n");
+    async poll() {
+      checkRun();
+      if (closing || stopped()) throw Error("I/O poller exited");
+      const result = new Promise((resolve) => (reply = resolve));
+      ps.stdin.write("\n", (error) => {
+        if (error) fail(error);
       });
+      return interrupted(result, signal, worker?.failed ?? failure.signal);
     },
     close,
   };
@@ -221,11 +259,10 @@ async function measureTasks(
   validateDelay = true,
 ) {
   const selections = selectionsOverride ?? (full ? 100 : 40);
-  const folder = await mkdtemp(join(tmpdir(), "synapse-perf-tasks-"));
-  const config = join(folder, "synapse.json");
-  const data = join(folder, "data");
-  try {
-    await seedDatabase(
+  return withFolder("synapse-perf-tasks-", async (folder) => {
+    const config = join(folder, "synapse.json");
+    const data = join(folder, "data");
+    await seed(
       config,
       data,
       makeWorkspace({ threadCount: 1, messagesPerThread: 2, taskCount: 1000 }),
@@ -302,26 +339,23 @@ async function measureTasks(
         eventTimingCount,
         probeCheckMs,
       };
+    } catch (error) {
+      throw record(error);
     } finally {
       await close();
     }
-  } finally {
-    await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(
-      () => {},
-    );
-  }
+  });
 }
 
 async function measureLongStream(full) {
   const streamSeconds = full ? 60 : 10;
   const chunks = streamSeconds * 50;
   const keystrokes = full ? 120 : 40;
-  const folder = await mkdtemp(join(tmpdir(), "synapse-perf-stream-"));
-  const config = join(folder, "synapse.json");
-  const data = join(folder, "data");
-  try {
-    const cliExe = await compileStreamCli(folder, chunks);
-    await seedDatabase(
+  return withFolder("synapse-perf-stream-", async (folder) => {
+    const config = join(folder, "synapse.json");
+    const data = join(folder, "data");
+    const cliExe = await compileStreamCli(folder, chunks, compile, signal);
+    await seed(
       config,
       data,
       makeWorkspace({ threadCount: 1, messagesPerThread: 5000 }),
@@ -453,7 +487,7 @@ async function measureLongStream(full) {
 
       const doneKind = await Promise.race([
         streamFinished,
-        sleep((streamSeconds + 15) * 1000, "timeout"),
+        sleep((streamSeconds + 15) * 1000, "timeout", { ref: false }),
       ]);
       if (doneKind !== "done") {
         throw Error(`Stream did not complete cleanly: ${doneKind}`);
@@ -534,14 +568,12 @@ async function measureLongStream(full) {
         streamDurationSec,
         scrollHeld,
       };
+    } catch (error) {
+      throw record(error);
     } finally {
       await close();
     }
-  } finally {
-    await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(
-      () => {},
-    );
-  }
+  });
 }
 
 async function measureOpen(
@@ -550,11 +582,10 @@ async function measureOpen(
   engineDir = join(ROOT, "engine"),
   launches = 20,
 ) {
-  const folder = await mkdtemp(join(tmpdir(), "synapse-perf-open-"));
-  const config = join(folder, "synapse.json");
-  const data = join(folder, "data");
-  try {
-    await seedDatabase(config, data, makeWorkspace(wsOptions), {}, engineDir);
+  return withFolder("synapse-perf-open-", async (folder) => {
+    const config = join(folder, "synapse.json");
+    const data = join(folder, "data");
+    await seed(config, data, makeWorkspace(wsOptions), {}, engineDir);
     let initStart = 0;
     let initDuration = 0;
     const { app, close } = await openTracked({
@@ -588,65 +619,82 @@ async function measureOpen(
         total: stats(totalSamples),
         init: stats(initSamples),
       };
+    } catch (error) {
+      throw record(error);
     } finally {
       await close();
     }
-  } finally {
-    await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(
-      () => {},
-    );
-  }
+  });
 }
 
 async function measureSaveLarge(
   engineDir = join(ROOT, "engine"),
   savesCount = 20,
 ) {
-  const folder = await mkdtemp(join(tmpdir(), "synapse-perf-save-"));
-  const config = join(folder, "synapse.json");
-  const data = join(folder, "data");
-  try {
-    await seedDatabase(
+  return withFolder("synapse-perf-save-", async (folder) => {
+    const config = join(folder, "synapse.json");
+    const data = join(folder, "data");
+    await seed(
       config,
       data,
       makeWorkspace({ threadCount: 1, messagesPerThread: 5000 }),
       {},
       engineDir,
     );
-    const engine = spawn(
+    const worker = await startWorker(
+      "Engine",
       PYTHON,
       ["-I", "-u", "-X", "utf8", join(engineDir, "worker.py")],
-      { env: { ...process.env, SYNAPSE_CONFIG: config } },
+      { ...process.env, SYNAPSE_CONFIG: config },
     );
-    const cleanupEngine = async () => {
-      ACTIVE_CLEANUPS.delete(cleanupEngine);
-      engine.stdin.end();
-      engine.kill();
-    };
-    ACTIVE_CLEANUPS.add(cleanupEngine);
-    const ioPoller = createIoPoller(engine.pid);
-    const rl = createInterface({ input: engine.stdout });
-    const pending = new Map();
-    rl.on("line", (line) => {
-      const msg = JSON.parse(line);
-      const done = pending.get(msg.id);
-      if (done && (msg.kind === "done" || msg.kind === "error")) {
-        pending.delete(msg.id);
-        done({ msg, replyBytes: Buffer.byteLength(line + "\n", "utf8") });
-      }
-    });
-    const sendOp = (id, payload) =>
-      new Promise((resolveReply, rejectReply) => {
-        const key = String(id);
-        pending.set(key, ({ msg, replyBytes }) =>
-          msg.kind === "error"
-            ? rejectReply(Error(msg.data?.message || JSON.stringify(msg.data)))
-            : resolveReply({ msg, replyBytes }),
-        );
-        engine.stdin.write(JSON.stringify({ id: key, ...payload }) + "\n");
-      });
-
+    const { child: engine, failed, fail } = worker;
+    let ioPoller,
+      rl,
+      finished = false;
     try {
+      worker.exited.then(({ code, reason }) => {
+        if (!finished)
+          fail(
+            Error(
+              `Engine exited unexpectedly (code ${code}, signal ${reason})`,
+            ),
+          );
+      });
+      checkRun();
+      ioPoller = createIoPoller(engine.pid, worker);
+      rl = createInterface({ input: engine.stdout });
+      rl.on("error", fail);
+      rl.on("close", () => {
+        if (!finished) fail(Error("Engine output closed"));
+      });
+      let pending;
+      rl.on("line", (line) => {
+        try {
+          const msg = JSON.parse(line);
+          if (!pending || msg.id !== pending.id) return;
+          if (msg.kind === "error")
+            fail(Error(msg.data?.message || JSON.stringify(msg.data)));
+          if (msg.kind === "done")
+            pending.resolve({
+              msg,
+              replyBytes: Buffer.byteLength(line + "\n", "utf8"),
+            });
+        } catch (error) {
+          fail(error);
+        }
+      });
+      function sendOp(id, payload) {
+        checkRun();
+        const reply = new Promise((resolve) => (pending = { id, resolve }));
+        engine.stdin.write(
+          JSON.stringify({ id, ...payload }) + "\n",
+          (error) => {
+            if (error) fail(error);
+          },
+        );
+        return interrupted(reply, signal, failed);
+      }
+
       const { msg: initReply } = await sendOp("init-1", { op: "init" });
       const loaded = initReply.data.workspace;
 
@@ -724,17 +772,16 @@ async function measureSaveLarge(
           dbDelta: ctrlDbAfter - ctrlDbBefore,
         },
       };
+    } catch (error) {
+      throw record(error);
     } finally {
-      await ioPoller.close();
-      ACTIVE_CLEANUPS.delete(cleanupEngine);
-      engine.stdin.end();
-      await new Promise((r) => engine.once("exit", r));
+      finished = true;
+      rl?.close();
+      engine.stdout.resume();
+      await ioPoller?.close().catch(record);
+      await worker.close();
     }
-  } finally {
-    await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(
-      () => {},
-    );
-  }
+  });
 }
 
 async function checkReleaseBinary() {
@@ -989,48 +1036,13 @@ async function startAwakeHold() {
     "k.QueryUnbiasedInterruptTime(ctypes.byref(u)); " +
     "print(f'DONE {u.value // 10000} {k.GetTickCount64()}', flush=True); " +
     "k.SetThreadExecutionState(0x80000000)";
-  const child = spawn(PYTHON, ["-I", "-u", "-c", code], {
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  const rl = createInterface({ input: child.stdout });
-  const nextLine = () =>
-    new Promise((resolve) => rl.once("line", (line) => resolve(line.trim())));
-  const first = await nextLine();
-  const [, u0, t0] = first.split(" ");
-  let released = false;
-  const release = async () => {
-    if (released) return { sleepGapMs: 0 };
-    released = true;
-    ACTIVE_CLEANUPS.delete(release);
-    let sleepGapMs = 0;
-    try {
-      const donePromise = Promise.race([
-        nextLine(),
-        sleep(2000, "", { ref: false }),
-      ]);
-      child.stdin.write("\n");
-      child.stdin.end();
-      const line = await donePromise;
-      if (line.startsWith("DONE ")) {
-        const [, u1, t1] = line.split(" ");
-        sleepGapMs = Math.max(
-          0,
-          Number(t1) - Number(t0) - (Number(u1) - Number(u0)),
-        );
-      }
-    } catch {
-      // Ignore cleanup errors on exit.
-    }
-    child.kill();
-    return { sleepGapMs };
-  };
-  ACTIVE_CLEANUPS.add(release);
-  return { release };
+  return holdAwake(code, true);
 }
 
 async function assertStayedAwake(runStartMs, awake) {
   const { sleepGapMs } = await awake.release();
   const standbyHit = await hadStandbySince(runStartMs);
+  checkRun();
   if (standbyHit || sleepGapMs > 2000) {
     throw Error(
       `Windows entered standby during the run (event=${standbyHit || "none"}, clock gap=${sleepGapMs} ms); figures discarded.`,
@@ -1149,6 +1161,8 @@ async function runMain(argv, full, jsonOut) {
       `| ${saveLarge.name} (net write transfers) | ${saveLarge.writtenBytes.n} | ${fmtKiB(saveLarge.writtenBytes.median)} | ${fmtKiB(saveLarge.writtenBytes.p95)} | ${fmtKiB(saveLarge.writtenBytes.max)} | process WriteTransferCount minus reply (control status: ${saveLarge.control.transferDelta} B total, ${saveLarge.control.netDelta} B net, ${saveLarge.control.dbDelta} B db) |`,
     );
     console.log(`\nRelease binary: ${release.reason}`);
+  } catch (error) {
+    throw record(error);
   } finally {
     await awake.release();
   }
@@ -1159,19 +1173,7 @@ async function main() {
   const full = argv.includes("--full");
   const jsonOut = argv.includes("--json");
   const limitMs = full ? 8 * 60 * 1000 : 3 * 60 * 1000;
-  const watchdog = setTimeout(async () => {
-    console.error(
-      `Perf run timed out after ${Math.round(limitMs / 1000)}s; closing browser and engine.`,
-    );
-    await Promise.allSettled([...ACTIVE_CLEANUPS].map((fn) => fn()));
-    process.exit(124);
-  }, limitMs);
-  watchdog.unref();
-  try {
-    await runMain(argv, full, jsonOut);
-  } finally {
-    clearTimeout(watchdog);
-  }
+  await runBudget(limitMs, () => runMain(argv, full, jsonOut));
 }
 
 await main();

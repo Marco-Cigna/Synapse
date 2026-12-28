@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -9,7 +9,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { cleanText, cleanValue, clipText, fileName } from "../../src/state.ts";
 import { choose, enable } from "./clock.mjs";
-import { open } from "./harness.mjs";
+import { open, removeTree } from "./harness.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -197,7 +197,7 @@ test(
       try {
         await app?.close();
       } finally {
-        await rm(folder, { recursive: true, force: true, maxRetries: 10 });
+        await removeTree(folder);
       }
     });
     const cliExe = await buildSplitStreamCli(folder);

@@ -1,15 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { open } from "./harness.mjs";
+import { open, removeTree } from "./harness.mjs";
 
-test("first model by keyboard on a synthetic PC", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "synapse-fit-"));
-  const links = [];
-  try {
+test(
+  "first model by keyboard on a synthetic PC",
+  { timeout: 120_000 },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "synapse-fit-"));
+    const links = [];
+    let app;
+    t.after(async () => {
+      try {
+        await app?.close();
+      } finally {
+        await removeTree(dir);
+      }
+    });
     await writeFile(
       join(dir, "worker.py"),
       `import os,sys
@@ -21,7 +31,8 @@ fit.inference.ram=lambda:[16384,6144]
 worker.main()
 `,
     );
-    const app = await open(t, {
+    app = await open(null, {
+      signal: t.signal,
       engineDir: dir,
       env: { ENGINE_DIR: resolve(import.meta.dirname, "../../../../engine") },
       commands: { open_link: ({ url }) => links.push(url) },
@@ -73,7 +84,5 @@ worker.main()
     assert.equal(links.length, 2);
     for (const url of links)
       assert.match(url, /^https:\/\/huggingface\.co\/Qwen\/.+\.gguf$/);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+  },
+);

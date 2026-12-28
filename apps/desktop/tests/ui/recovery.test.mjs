@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
-import { open } from "./harness.mjs";
+import { createAppFolder, removeTree } from "./harness.mjs";
 
 const axe = await readFile(
   createRequire(import.meta.url).resolve("axe-core/axe.min.js"),
@@ -74,33 +72,62 @@ async function enter(app, name) {
   assert.fail("Cannot reach " + name);
 }
 
-test("keyboard recovery from an interrupted reply, preview, check and branch", async (t) => {
-  const folder = await mkdtemp(join(tmpdir(), "synapse-recover-")),
-    cwd = join(folder, "project");
-  let app;
-  t.after(async () => {
-    await app?.close();
-    await rm(folder, { recursive: true, force: true, maxRetries: 10 });
-  });
-  await mkdir(cwd);
-  const git = (...args) =>
-    execFileSync("git", ["-c", "core.hooksPath=NUL", ...args], {
-      cwd,
-      encoding: "utf8",
+test(
+  "keyboard recovery from an interrupted reply, preview, check and branch",
+  { timeout: 120_000 },
+  async (t) => {
+    const owned = await createAppFolder("synapse-recover-"),
+      folder = owned.path,
+      cwd = join(folder, "project"),
+      deadline = Date.now() + 115_000;
+    const remainingMs = () => {
+      if (t.signal.aborted) {
+        throw Error("Browser test timed out or was cancelled");
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        throw Error("Recovery test exceeded its 115s budget");
+      }
+      return left;
+    };
+    let app;
+    t.after(async () => {
+      const errors = [];
+      try {
+        await app?.close();
+      } catch (err) {
+        errors.push(err);
+      }
+      try {
+        await owned.dispose({ deadline: deadline + 3500 });
+      } catch (err) {
+        errors.push(err);
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length)
+        throw new AggregateError(errors, errors.map(String).join("; "));
     });
-  git("init", "-q");
-  git("config", "user.name", "Tester");
-  git("config", "user.email", "test@example.invalid");
-  git("config", "core.autocrlf", "false");
-  await writeFile(
-    join(cwd, "test_run.py"),
-    "import unittest\nclass Tests(unittest.TestCase):\n    def test_run(self): pass\n",
-  );
-  git("add", ".");
-  git("commit", "-qm", "fixture");
-  await writeFile(
-    join(folder, "worker.py"),
-    `import os,signal,sys
+    await mkdir(cwd);
+    const workerTmp = join(folder, "worker-tmp");
+    await mkdir(workerTmp);
+    const git = (...args) =>
+      execFileSync("git", ["-c", "core.hooksPath=NUL", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+    git("init", "-q");
+    git("config", "user.name", "Tester");
+    git("config", "user.email", "test@example.invalid");
+    git("config", "core.autocrlf", "false");
+    await writeFile(
+      join(cwd, "test_run.py"),
+      "import unittest\nclass Tests(unittest.TestCase):\n    def test_run(self): pass\n",
+    );
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    await writeFile(
+      join(folder, "worker.py"),
+      `import os,signal,sys
 from pathlib import Path
 sys.path.insert(0,os.environ["ENGINE_DIR"])
 import worker
@@ -129,99 +156,111 @@ def cut(db,req):
 worker.decide=cut
 worker.main()
 `,
-  );
-  async function launch(kind) {
-    const starts = channel("child_process");
-    const children = [];
-    const track = ({ process }) => children.push(process);
-    let close;
-    starts.subscribe(track);
-    try {
-      app = await open(
-        {
-          after(cleanup) {
-            close = cleanup;
-          },
+    );
+    async function launch(kind) {
+      app = await owned.open(null, {
+        engineDir: folder,
+        signal: t.signal,
+        maxDurationMs: remainingMs(),
+        env: {
+          ENGINE_DIR: resolve(import.meta.dirname, "../../../../engine"),
+          PAUSE_AT: kind,
+          TEMP: workerTmp,
+          TMP: workerTmp,
+          TMPDIR: workerTmp,
         },
-        {
-          folder,
-          engineDir: folder,
-          env: {
-            ENGINE_DIR: resolve(import.meta.dirname, "../../../../engine"),
-            PAUSE_AT: kind,
-          },
-        },
-      );
-    } catch (error) {
-      if (close) await close();
-      else for (const child of children) child.kill();
-      throw error;
-    } finally {
-      starts.unsubscribe(track);
+      });
     }
-  }
-  async function crash(kind, next, label) {
-    const marker = join(folder, kind);
-    for (let n = 0; n < 400 && !existsSync(marker); n++) await sleep(50);
-    assert.ok(
-      existsSync(marker),
-      kind + " did not start " + (await app.text()),
-    );
-    await rm(marker);
-    await app.close();
-    app = undefined;
-    await rm(join(folder, "browser"), { recursive: true, maxRetries: 10 });
-    await launch(kind === "decision" ? next : "decision");
+    async function crash(kind, next, label) {
+      const marker = join(folder, kind);
+      const waitUntil = Math.min(deadline, Date.now() + 20_000);
+      while (
+        !existsSync(marker) &&
+        Date.now() < waitUntil &&
+        !t.signal.aborted
+      ) {
+        await sleep(50, null, { ref: false });
+      }
+      if (!existsSync(marker)) {
+        const reason = t.signal.aborted
+          ? "aborted"
+          : await app.text().catch((err) => String(err?.message || err));
+        assert.fail(`${kind} did not start ${reason}`);
+      }
+      const worker = app.engine;
+      if (worker && worker.exitCode === null && worker.signalCode === null) {
+        await Promise.race([
+          new Promise((r) => worker.once("exit", r)),
+          sleep(Math.min(5000, Math.max(0, deadline - Date.now())), null, {
+            ref: false,
+          }),
+        ]);
+      }
+      assert.ok(
+        !worker || worker.exitCode !== null || worker.signalCode !== null,
+        `${kind} worker did not exit after creating marker`,
+      );
+      const current = app;
+      app = undefined;
+      await current.close();
+      owned.check();
+      await removeTree(marker, { budgetMs: 2000, deadline });
+      await launch(kind === "decision" ? next : "decision");
+      await enter(app, "Tasks");
+      await app.until(
+        (label) =>
+          document
+            .querySelector('[aria-label="Interrupted work"] [role=alert]')
+            ?.innerText.includes(label),
+        label,
+      );
+      await checkQuestion(app);
+      await enter(app, "Retry");
+      if (kind !== "decision") await crash("decision", next, label);
+    }
+    await launch("answer");
     await enter(app, "Tasks");
-    await app.until(
-      (label) =>
-        document
-          .querySelector('[aria-label="Interrupted work"] [role=alert]')
-          ?.innerText.includes(label),
-      label,
+    await enter(app, "New task");
+    await app.until(() => document.activeElement.tagName === "INPUT");
+    await app.type("Recovery");
+    await app.press("Tab", 2);
+    await app.type("Verify a change");
+    await enter(app, "Add to queue");
+    await enter(app, "Run task");
+    await crash("answer", "preview", "Reply");
+    await app.until(() => document.body.innerText.includes("Ready for review"));
+    await enter(app, "Tasks");
+    await enter(app, "Check a patch");
+    await app.until(() => document.activeElement.tagName === "INPUT");
+    await app.type(cwd);
+    await app.press("Tab", 2);
+    await app.type(
+      "--- a/test_run.py\n+++ b/test_run.py\n@@ -1,3 +1,3 @@\n import unittest\n class Tests(unittest.TestCase):\n-    def test_run(self): pass\n+    def test_run(self): self.assertTrue(True)\n",
     );
-    await checkQuestion(app);
-    await enter(app, "Retry");
-    if (kind !== "decision") await crash("decision", next, label);
-  }
-  await launch("answer");
-  await enter(app, "Tasks");
-  await enter(app, "New task");
-  await app.until(() => document.activeElement.tagName === "INPUT");
-  await app.type("Recovery");
-  await app.press("Tab", 2);
-  await app.type("Verify a change");
-  await enter(app, "Add to queue");
-  await enter(app, "Run task");
-  await crash("answer", "preview", "Reply");
-  await app.until(() => document.body.innerText.includes("Ready for review"));
-  await enter(app, "Tasks");
-  await enter(app, "Check a patch");
-  await app.until(() => document.activeElement.tagName === "INPUT");
-  await app.type(cwd);
-  await app.press("Tab", 2);
-  await app.type(
-    "--- a/test_run.py\n+++ b/test_run.py\n@@ -1,3 +1,3 @@\n import unittest\n class Tests(unittest.TestCase):\n-    def test_run(self): pass\n+    def test_run(self): self.assertTrue(True)\n",
-  );
-  await enter(app, "Create preview");
-  await crash("preview", "check", "Patch preview");
-  await enter(app, "Run tests");
-  assert.equal(
-    git("worktree", "list", "--porcelain").match(/^worktree /gm).length,
-    2,
-  );
-  await enter(app, "Confirm");
-  await crash("check", "apply", "test");
-  await enter(app, "Confirm");
-  await enter(app, "Approve revision");
-  await enter(app, "Apply to new branch");
-  await enter(app, "Confirm");
-  await crash("apply", "", "Branch creation");
-  assert.equal(git("branch", "--list", "synapse/*"), "");
-  await enter(app, "Confirm");
-  await app.until(() =>
-    document.querySelector(".review")?.innerText.includes("Local branch"),
-  );
-  assert.match(git("branch", "--list", "synapse/*"), /synapse\/[a-f0-9]{12}/);
-  assert.deepEqual(app.problems, []);
-});
+    await enter(app, "Create preview");
+    await crash("preview", "check", "Patch preview");
+    await enter(app, "Run tests");
+    assert.equal(
+      git("worktree", "list", "--porcelain").match(/^worktree /gm).length,
+      2,
+    );
+    await enter(app, "Confirm");
+    await crash("check", "apply", "test");
+    const workerTmpEntries = await readdir(workerTmp);
+    t.diagnostic(
+      `recovery worker-tmp count after check crash: ${workerTmpEntries.length}`,
+    );
+    await enter(app, "Confirm");
+    await enter(app, "Approve revision");
+    await enter(app, "Apply to new branch");
+    await enter(app, "Confirm");
+    await crash("apply", "", "Branch creation");
+    assert.equal(git("branch", "--list", "synapse/*"), "");
+    await enter(app, "Confirm");
+    await app.until(() =>
+      document.querySelector(".review")?.innerText.includes("Local branch"),
+    );
+    assert.match(git("branch", "--list", "synapse/*"), /synapse\/[a-f0-9]{12}/);
+    assert.deepEqual(app.problems, []);
+  },
+);

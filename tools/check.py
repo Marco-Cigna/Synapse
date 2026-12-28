@@ -31,6 +31,7 @@ class Check:
     mem_mb: int = 200
     depends_on: tuple[str, ...] = ()
     runner: Callable[[Check], tuple[int, str]] | None = None
+    env: dict[str, str] | None = None
 
 
 @dataclass
@@ -296,6 +297,9 @@ def build_checks(root: Path, selected: set[str]) -> list[Check]:
         )
 
     if "interface" in selected:
+        interface_env = dict(os.environ)
+        if not interface_env.get("SYNAPSE_PYTHON"):
+            interface_env["SYNAPSE_PYTHON"] = sys.executable
         checks.extend(
             [
                 Check(
@@ -304,6 +308,7 @@ def build_checks(root: Path, selected: set[str]) -> list[Check]:
                     command=[*npx, "--no-install", "prettier", "--check", "."],
                     cwd=desktop,
                     mem_mb=200,
+                    env=interface_env,
                 ),
                 Check(
                     name="typecheck",
@@ -311,6 +316,7 @@ def build_checks(root: Path, selected: set[str]) -> list[Check]:
                     command=[*npm, "run", "check"],
                     cwd=desktop,
                     mem_mb=400,
+                    env=interface_env,
                 ),
                 Check(
                     name="build",
@@ -318,6 +324,7 @@ def build_checks(root: Path, selected: set[str]) -> list[Check]:
                     command=[*npm, "run", "build"],
                     cwd=desktop,
                     mem_mb=450,
+                    env=interface_env,
                 ),
                 Check(
                     name="node-tests",
@@ -326,6 +333,7 @@ def build_checks(root: Path, selected: set[str]) -> list[Check]:
                     cwd=desktop,
                     mem_mb=300,
                     depends_on=("build",),
+                    env=interface_env,
                 ),
                 Check(
                     name="ui-tests",
@@ -334,6 +342,7 @@ def build_checks(root: Path, selected: set[str]) -> list[Check]:
                     cwd=desktop,
                     mem_mb=700,
                     depends_on=("build",),
+                    env=interface_env,
                 ),
             ]
         )
@@ -388,7 +397,7 @@ def execute_check(check: Check) -> Result:
     if check.runner is not None:
         code, output = check.runner(check)
     else:
-        code, output = run_process(check.command, check.cwd)
+        code, output = run_process(check.command, check.cwd, env=check.env)
     duration = time.perf_counter() - started
     return Result(
         name=check.name,
@@ -528,6 +537,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def write_line(text: str, stream=None) -> None:
+    out = sys.stdout if stream is None else stream
+    encoding = getattr(out, "encoding", None) or "utf-8"
+    try:
+        out.write(f"{text}\n")
+    except UnicodeEncodeError:
+        safe = text.encode(encoding, errors="replace").decode(
+            encoding, errors="replace"
+        )
+        out.write(f"{safe}\n")
+    out.flush()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     selected = (
@@ -539,10 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     started = time.perf_counter()
 
     def print_line(res: Result) -> None:
-        print(
-            f"{res.status:4}  {res.name:<{name_width}}  {res.duration:6.1f}s",
-            flush=True,
-        )
+        write_line(f"{res.status:4}  {res.name:<{name_width}}  {res.duration:6.1f}s")
 
     results = run_checks(
         checks,
@@ -556,14 +575,14 @@ def main(argv: list[str] | None = None) -> int:
     passed = [r for r in results if r.status == "PASS"]
 
     for res in failed:
-        print(f"\n--- {res.name} (last {args.tail} lines) ---")
-        print(tail_lines(res.output, args.tail))
+        write_line(f"\n--- {res.name} (last {args.tail} lines) ---")
+        write_line(tail_lines(res.output, args.tail))
 
     summary = f"\n{len(passed)} passed, {len(failed)} failed"
     if skipped:
         summary += f", {len(skipped)} skipped"
     summary += f" in {total:.1f}s"
-    print(summary)
+    write_line(summary)
     return 1 if failed or skipped else 0
 
 
