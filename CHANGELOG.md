@@ -4,27 +4,19 @@
 
 Not released yet.
 
-- A small local diagnostic log in the data folder, clearer model and CLI error messages, and **Copy details for a bug report** in About & updates (shown for review before copying).
-- Each message now has its own database row. Going back to 0.1 requires [restoring a copy from before the update](docs/DATA.md#update-or-go-back).
-
-- Synapse suggests a first model based on free memory and links to the publisher for downloads.
-- Synapse asks before closing during a reply, compaction, preview, project check or apply. If you switch away, the taskbar button flashes once when work lasting over ten seconds ends.
-- After an interruption, choose Retry or Give up. Synapse checks for a finished branch before asking.
-- Patch approvals survive a restart and apply only to the revision you tested and approved.
-- Synapse asks Windows to stay awake during replies, compaction and project checks. The screen can still turn off.
-- A Windows installer that includes Python and llama.cpp.
-- Updates from inside the app, when you ask for them.
-- Fixed a problem that stopped changes being saved after restarting with a large conversation history.
-- Export and delete conversations, projects and usage records.
-- Your data stays when you update and when you go back to an older version.
-- CLI replies appear while they are written. **Keep warm** gets a CLI ready while you type.
-- Plan limits of Codex, Claude Code and Antigravity on the Usage page.
-- Stop project tests from Review. Tests also stop when they reach the five-minute limit.
-- Review patches in projects with long file paths.
-- Everything works with the keyboard, in Windows contrast themes and at 200% scaling. Screen readers hear names, places and changes.
-- Ctrl+Plus and Ctrl+Minus change the size of the whole window.
-- Replies format headings, lists, task lists, tables, quotes, links and highlighted code blocks, with safe link checks and streaming updates.
-- Titles, file names and text sent to the engine never split characters or block saving.
+- **Back up your data before updating.** Close Synapse and copy your data outside the program and application data folders. Synapse now saves messages individually. To return to 0.1, restore the pre-update database and use the 0.1 executable or build it from source. The restored copy excludes later changes.
+- Save conversations with large histories and titles containing emoji. Long messages remain readable as plain text if formatting fails.
+- Install Synapse on Windows with Python and llama.cpp included. Check for signed updates from inside the app.
+- Choose a first local model using free memory estimates and download it from the publisher.
+- Export or delete conversations, projects and usage records.
+- Synapse asks before closing during a reply, compaction, preview, test or Apply. After an interrupted task or review, choose **Retry** or **Give up**.
+- Review patches in projects with long paths. Approval survives a restart and applies to the tested revision. Check every relevant test suite before approving. Synapse uses only the latest check.
+- Stop project tests from Review. Tests have a five-minute limit.
+- Read CLI replies as they arrive, use **Keep warm** to prepare a CLI while typing and check provider limits in **Usage**.
+- Synapse asks Windows to stay awake during work. The screen can still turn off. The taskbar button flashes when longer work ends in the background.
+- Use the keyboard, Windows contrast themes and screen reader announcements. Zoom with Ctrl+Plus and Ctrl+Minus. Conversation controls stay in view when the sidebar collapses.
+- Replies support headings, lists, tables, quotes, links and highlighted code blocks.
+- See clearer model and CLI errors. Review a bug report before copying it from **About & updates**. A small diagnostic log stays on your PC.
 
 ## 0.1.0
 

@@ -2,12 +2,12 @@
 
 [Overview](../README.md) · [Context and usage](CONTEXT.md) · [Integration](INTEGRATION.md) · [Security](../SECURITY.md)
 
-Everything Synapse stores is in one folder on your PC, `%LOCALAPPDATA%\app.synapse.workspace\data` unless you [chose another](INTEGRATION.md#folders-on-this-pc). To back it up, close Synapse and copy the folder.
+Synapse keeps its database, log and patch previews in `%LOCALAPPDATA%\app.synapse.workspace\data` unless you [chose another](INTEGRATION.md#folders-on-this-pc). To back it up, close Synapse and copy the folder.
 
 | In the folder | Contents |
 |---|---|
 | `synapse.sqlite` | Conversations, notes, projects, tasks and their runs, settings and token counts |
-| `synapse.previous.sqlite` | The same, from before the last update that changed the database |
+| `synapse.previous.sqlite` | An earlier database copy, if still available. Deleting records can change or remove it. |
 | `synapse.log` | Small diagnostic log: request time, Synapse version, request type, duration, outcome, error type, and the exit code and safe diagnostic lines of a failed program (stays below 1 MB; oldest entries go first) |
 | `worktrees` | For each patch review: the patch, its test output and a copy of the project |
 
@@ -15,7 +15,7 @@ Everything Synapse stores is in one folder on your PC, `%LOCALAPPDATA%\app.synap
 
 `synapse.log` records only technical details needed to investigate a failure (routine successful status polls are omitted). It never holds prompts, replies, titles, project or file names, environment values, accounts or session IDs. Any reference to your home folder appears as `%USERPROFILE%`, and unrecognised lines of error output are omitted.
 
-**Settings → About & updates → Copy details for a bug report** shows Synapse, Windows, llama.cpp and enabled CLI versions (disabled CLIs are not started or checked), total and free memory, graphics devices and the last log entries so you can review them before copying. Nothing is sent anywhere.
+**Settings → About & updates → Copy details for a bug report** shows Synapse, Windows, llama.cpp and enabled CLI versions (disabled CLIs are not started or checked), total and free memory, graphics devices and up to 30 recent log entries. Review these details before sharing them. Select **Copy** to put the report on the clipboard, or **Close** to dismiss it. Synapse does not submit it.
 
 ## Export
 
@@ -37,7 +37,9 @@ Clearing Usage removes its records and exports made afterwards omit them. Figure
 
 A task run keeps its own token counts and times, because its limits are measured against them. Clearing Usage does not give a run its budget back. The counts go when you delete the conversation.
 
-Synapse attempts to clear deleted content from the current and previous databases. Check any warnings about incomplete cleanup. Other copies can survive, including:
+Deleting records or clearing usage can also change `synapse.previous.sqlite` or remove it altogether, even before another upgrade. Keep a separate pre-update backup for rollback. Check warnings about incomplete cleanup. If you want to erase data, remember that separate backups can still contain it.
+
+Synapse tries to remove previews once no task or pending interruption refers to them. If another program locks a folder, Synapse warns you and tries again on a later deletion. Created branches remain in your project. Other traces can survive in the following places.
 
 - token totals, which no longer show the conversation they came from
 - titles and briefs copied to separate tasks
@@ -47,7 +49,7 @@ Synapse attempts to clear deleted content from the current and previous database
 
 ## Update or go back
 
-Synapse 0.2.0 stores each message in a separate row. Version 0.1 cannot open this format. Back up your data folder before updating, especially if you might need to return to 0.1.
+Synapse 0.2.0 uses database format 200, which stores each message in a separate row. Version 0.1 cannot open this format. Back up your data folder before updating, especially if you might need to return to 0.1.
 
 The database has a version number. When a new Synapse needs to change the database, it first copies it to `synapse.previous.sqlite`. The change then happens completely or not at all, so an interrupted update leaves the database as it was.
 
@@ -60,14 +62,21 @@ The database has a version number. When a new Synapse needs to change the databa
 To keep all later changes, reopen the database with the newer version. To return to 0.1 instead, follow these steps.
 
 1. Close Synapse and back up the entire data folder separately. The backup preserves changes made since the update.
-2. Find a copy from before the format change. Immediately after upgrading from 0.1, this is `synapse.previous.sqlite`. A later database update may have replaced it. A new installation has no earlier copy.
-3. With Synapse closed, copy the older database over `synapse.sqlite` in the data folder. Run the earlier installer or launch the earlier executable. Only data from the restored copy will appear.
+2. Find your separate backup from before the format change. If you use `synapse.previous.sqlite`, first check that it still contains the 0.1 data you need. Deletions or a later database update may have changed, removed or replaced it. A fresh installation has no earlier copy.
+3. With Synapse closed, copy the older database over `synapse.sqlite` in the data folder. Launch your 0.1 executable or build 0.1 from source. Only data from the restored copy will appear.
 
-Every change is [tested in both directions](../tools/rollback.py) against each earlier release. Synapse 0.1 has one limit. It refuses to start while **Keep warm** is on, so turn that off before you go back to 0.1.
+The [rollback check](../tools/rollback.py) compares conversations and instructions after upgrading and restoring a copy. Turning off **Keep warm** alone cannot make the new database readable by 0.1.
 
 ## Uninstall
 
-Uninstalling removes the program and keeps your data. If you select **Delete the application data**, `%LOCALAPPDATA%\app.synapse.workspace` goes as well, including your conversations, `synapse.log` and the llama.cpp builds in it. Deleting the data folder removes `synapse.log` too. A data folder in another place is never removed. Delete it yourself.
+Close Synapse and back up your data separately before updating or uninstalling. Keep custom data outside the entire program folder and both Windows folders listed below. The installer can remove the whole `engine` folder during replacement or ordinary uninstall, even when you choose to keep application data.
+
+By default, uninstalling keeps the default data folder. Selecting **Delete the application data** targets both of these directory trees, including all their contents:
+
+- `%LOCALAPPDATA%\app.synapse.workspace`
+- `%APPDATA%\app.synapse.workspace`
+
+Those folders can contain the default database and llama.cpp builds. If you need to keep `synapse.log`, back it up separately. If you want it removed, check the actual data folder after uninstalling. A source build shares the default data, so deleting it affects that copy too. To remove a source build, first move or back up any data under its program folder. Delete that program folder and remove the desktop shortcut only if its target points to that copy.
 
 ## Changing what is stored
 

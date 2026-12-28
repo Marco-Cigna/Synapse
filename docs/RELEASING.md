@@ -64,7 +64,13 @@ A build then signs about 75 files: Synapse, the installer, the uninstaller, and 
    .venv\Scripts\python tools\rehearse.py
    ```
 
-   The rehearsal builds two versions under another name. It installs the first, updates it from inside the app, goes back, makes an update fail and uninstalls. It leaves your own Synapse alone and takes about five minutes.
+   Run the rehearsal from a fresh copy in a non-elevated Windows session. It builds two versions with the same temporary update key and a unique name and identifier for that run, `Synapse Rehearsal <token>` and `app.synapse.rehearsal.<token>`. Allow extra time for the first build and downloads. Prefer a disposable Windows account with no personal files or provider credentials. The uninstaller can remove an empty shared publisher key under `HKCU\Software\Synapse contributors`.
+
+   Let the harness install the older version, check CLI latency, update in place with automatic restart and roll back. It then checks a failed update, an unrelated backup and a folder belonging to another program. The eighth scenario uninstalls the rolled-back copy while keeping data. If teardown checks pass, the final hook runs the uninstaller with `/DELETEAPPDATA` on that same path.
+
+   Never start a rehearsal installer or app by hand. The harness supplies a private profile and verifies `synapse.json` beside the program. These safeguards reduce the risk of opening your usual data folder. The harness cannot confirm that the automatic restart inherits the private environment before initialization. If setup or shutdown fails, keep the workspace for diagnosis and check which processes belong to the run before attempting cleanup.
+
+   Before tagging, run the [Release workflow](../.github/workflows/release.yml) manually on the reviewed revision. Verify that the hosted runner creates the standard account, both jobs pass and all eight installer scenarios complete, including automatic restart. Manual runs still sign both rehearsal payloads with the temporary key. Only tag runs perform the tag checks, production update signing and draft creation.
 3. Merge the branch. Tag the merged commit and push the tag:
 
    ```powershell
@@ -77,13 +83,11 @@ A build then signs about 75 files: Synapse, the installer, the uninstaller, and 
 5. Publish the draft. Installed copies find it from that moment, because they ask for the latest published release. A pre-release is not offered to them.
 6. After the first release, remove "The first installer has not been published yet" from the [README](../README.md#with-the-installer) and update the [roadmap](ROADMAP.md).
 
-To try the workflow without a release, start it by hand on the **Actions** page. It then stops after the build.
-
 To do it without GitHub, run `tools\package.py`, then `tools\sign.py` with the path of the installer, and upload the three files yourself.
 
 ## If a release is bad
 
-Publish a fixed version with a higher number. Deleting the release only stops new updates, and installed copies do not go back by themselves. People can [install an earlier version](DATA.md#update-or-go-back) over the newer one.
+Publish a fixed version with a higher number. Deleting the release only stops new updates, and installed copies do not go back by themselves. Before recommending a downgrade, check the database format. Returning to 0.1 requires [restoring a pre-update copy](DATA.md#update-or-go-back). Back up the newer data separately to keep changes made after the update.
 
 ## What the installer contains
 

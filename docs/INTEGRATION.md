@@ -20,15 +20,23 @@ Engine (Python, LangChain, LangGraph)
    └─ synapse.log                      bounded local diagnostic log (< 1 MB)
 ```
 
-The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
+The window starts the engine when it opens and stops it on exit. One foreground run can be active at a time. The engine can still handle requests such as `fit`, `details` and `limits` during that run. It starts llama.cpp on the first local request with a random port and a new key. It unloads the model when free memory runs low or after a configurable idle period (15 minutes by default). LangChain tracing is off.
 
 Send the saved conversation ID as `thread` with preview, test, approve and apply. Include `task` for task actions, including generation. The engine records each step before starting work and marks unfinished steps interrupted at startup. It never repeats them automatically. A final `warning` can accompany a successful reply if saving the outcome failed.
 
 The desktop tracks `generate`, `compact`, `preview`, `test` and `apply` by request ID until a terminal event or worker exit. Closing during any of them defaults to **Keep working**. Only **Close Synapse** interrupts the work. If Synapse is in the background after more than ten seconds, a terminal event flashes the taskbar button once, including when a preview is ready for a decision.
 
-Ordinary chat and standalone compaction have no recorded step. Restarting restores the last saved conversation without replaying either operation or offering a step decision. Standalone patch reviews do have recorded steps and follow the same recovery process as task steps.
+Chat without a task and standalone compaction have no recorded step. Restarting restores the last saved conversation without replaying either operation or offering a step decision. Generation linked to an existing task and standalone patch reviews have recorded steps and follow task recovery.
 
-After a crash or closing during a run, `init` returns `interrupted` with the step ID, action, start time, thread, task and review details. Send `decide` with `step`, `thread`, matching `task` (null for standalone previews) and `decision` set to `retry` or `give up`. Retry returns `retryStep`. Echo it with the matching action after any required confirmation. The engine keeps the prompt and any saved patch until it records the replacement step and the decision together. If no preview data was saved, the window opens the patch form instead. Closing before that point offers the choice again. The window starts a retry separately and asks for test or branch confirmation again. Either decision removes the abandoned preview. Retrying returns its path and patch when available. If the expected local branch already has the approved tree and base, startup records completion without another prompt.
+After an interruption, `init` returns `interrupted` with the step ID, action, start time, thread, task and review details. Send `decide` with `step`, `thread`, the matching `task` (null for standalone previews) and `decision` set to `retry` or `give up`.
+
+- If Retry returns `retryStep`, echo it with the matching action after confirming the test or branch again when prompted. For a saved preview, the response includes the path and patch. The engine records the retry decision together with the replacement step. Until then, the choice remains pending.
+- If a preview has no saved metadata, Retry records the decision immediately and returns `{}`. The window dismisses the interruption and opens a fresh patch form. Closing the form does not restore the pending choice.
+- Give up records the decision immediately. For a preview, the engine removes the saved preview if present.
+
+On first startup after an unfinished Apply, the engine checks the expected local branch. It records completion only if approval and a passing check match the exact tree at the tip and the base commit is its sole parent. This cannot establish who created the commit. If the project is unavailable, Git times out or someone has added a commit, the branch may exist while the task still says **In review**. Inspect the branch and preserve any later work before deciding how to continue.
+
+If Apply finished but the window closed before the task was saved, the branch can already be recorded while the task still says **In review**. Open **Review** again to refresh the task. Synapse refuses a second Apply when the review already records a branch.
 
 While answering, compacting a conversation, checking a CLI or previewing, testing or applying a patch, the engine asks Windows to keep the PC awake. The screen can still turn off. Windows may limit the request on battery, and you can still put the PC to sleep. The request ends with the work, even if a model or CLI stays loaded.
 
@@ -47,13 +55,13 @@ Every message and task runs through [one LangGraph workflow](../engine/workflow.
 | Compact long conversations automatically | On | Next local request |
 | CLI switch, model, context window | Off, account default | Next request to that CLI |
 
-Limits that protect the PC: 180 seconds to the first token, 60 seconds for a stalled reply, 160 seconds to load, and a stop when free memory falls below 2,100 MiB or an eighth of the total, whichever is smaller. Batch sizes are fixed at 128 and 64 for now.
+The configurable timeouts default to 180 seconds for the first token and 60 seconds for a stalled reply. Synapse allows 160 seconds to load and stops when free memory falls below 2,100 MiB or an eighth of the total, whichever is smaller. Batch sizes are fixed at 128 and 64 for now.
 
 [profiles.py](../engine/profiles.py) adds rules the schema cannot express, such as leaving room for the prompt and requiring distinct names.
 
 ## Local models
 
-A model is any GGUF file on a local drive. The engine reads the file you choose and never searches the drive or downloads a model.
+Choose a compatible GGUF model on a local drive. The engine reads the file you choose and never searches the drive or downloads a model.
 
 **Vulkan** and **CUDA** are two folders that each hold a llama.cpp build with `llama-server.exe`. Vulkan suits most graphics cards and comes with the installer. For CUDA, unpack the matching `llama-…-bin-win-cuda` and `cudart` archives from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) into one folder. The engine only checks that `llama-server.exe` is there, so a CPU, ROCm or SYCL build also works in either folder. Synapse is tested with build b13529.
 
@@ -110,10 +118,12 @@ Your own agreement with the provider applies, and terms change. Use your own acc
 ## Tasks and patch review
 
 - A task starts from a message or from **New task**, and runs only when you select **Run task**. After a restart, unfinished tasks are marked as interrupted and are not repeated.
-- Checking a patch creates a detached worktree from the last commit. Uncommitted changes in your checkout are not part of it. Text patches up to 300 KB are accepted, without binaries, symlinks or submodules.
-- You choose the test suite and confirm before it runs: Gradle, Python `unittest` or `npm test`. The reviewed files must be unchanged afterwards. A Python run must find at least one test.
+- Checking a patch creates a detached worktree from the last commit. Uncommitted changes in your checkout are not part of it. The engine accepts text patches of up to 300,000 characters. Avoid binaries, symlinks and submodules. A preview can fail if folder names differ only in case.
+- Choose Gradle, Python `unittest` or `npm test` and confirm the run. The reviewed files must be unchanged afterwards. A Python run must find at least one test.
+- **Check every relevant suite before approving.** Synapse 0.2 uses only the latest check on the review. If Python fails and a later npm test passes on the reviewed tree, you can approve even though Python still failed.
+- **Verify what the tests loaded.** The built-in Python check uses the engine’s interpreter. An npm script can also call Python. An editable installation can point imports back to your original checkout and give a passing result for the wrong code. Check the imported modules’ file paths and run the suites against the proposed changes in a clean environment.
 - Approval belongs to one version of the patch. A second confirmation commits it to a new `synapse/…` branch. Your current branch stays checked out.
-- A worktree stays in the data folder until you [delete its conversation](DATA.md#delete).
+- When you [delete a conversation](DATA.md#delete), Synapse tries to remove previews that no task or pending interruption references. A locked folder can remain with a warning until a later deletion. Branches already created in your project remain.
 
 ## Folders on this PC
 
@@ -131,7 +141,9 @@ The defaults suit most PCs. To change them, start from [machine.example.json](pr
 | `cli.codex`, `cli.claude`, `cli.antigravity` | Full path to a CLI | Found automatically |
 | `env` | Variables for the build only. `PATH` is added in front of yours. | None |
 
-The installer uses `%LOCALAPPDATA%\Synapse`, so it does not replace a version you built from source. Both open the same data, one at a time.
+The installer defaults to `%LOCALAPPDATA%\Synapse`. The default program folders differ, but both builds open the same data, one at a time.
+
+Keep custom `data` outside the entire program folder, `%LOCALAPPDATA%\app.synapse.workspace` and `%APPDATA%\app.synapse.workspace`. Back it up separately before replacing or removing either build. Updating or uninstalling can remove the entire installed `engine` folder. **Delete the application data** also targets both application data trees. See [Uninstall](DATA.md#uninstall) for source removal and shortcut checks.
 
 ## Messages between the window and the engine
 
@@ -155,8 +167,8 @@ Each request is one JSON line with an `id` and an `op`. The engine answers with 
 | `files`, `preview`, `test` | Read source files, create a detached patch preview or run a confirmed check. Starting a check withdraws approval. |
 | `review` | Send the review ID as `review` to refresh the engine's verification and approval state. |
 | `approve`, `withdraw` | Send `review` and, for approval, the displayed Git `tree`, saved `thread` and optional `task`. Requesting changes withdraws approval. |
-| `apply` | Send `review`, `thread`, optional `task` and `confirmed` set to `apply`. The engine checks the worktree, latest successful test and stored approval for the same tree before creating the branch. |
+| `apply` | Send `review`, `thread`, optional `task` and `confirmed` set to `apply`. The engine checks the worktree, result of the most recent check and stored approval for the same tree before creating the branch. |
 
-`phase`, `text` and `context` events report progress. `done`, `stopped` and `error` end a request. Those three carry `usage`, `context` and `seconds` for a reply, so a stopped or failed request is still counted.
+`phase`, `text` and `context` events report progress. `done`, `stopped` and `error` end a request. Reply events include `seconds` and available `usage` fields. An early failure can leave `usage` empty and `context` absent. Stopped and failed requests count in Usage when the model is known and the row was saved. A database write failure produces a `warning`.
 
 File dialogs come from the desktop window itself.

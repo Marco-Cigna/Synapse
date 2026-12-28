@@ -26,21 +26,21 @@ With the default profile:
 8,192 window = 7,136 usable + 1,024 held for the reply + 32 safety margin
 ```
 
-**Max output** is held back so a reply always has room to finish. The ring counts against the usable part, so 100% is the point where Synapse has to act. If a window is set larger than the model was trained for, the smaller number applies.
+Synapse reserves **Max output** tokens for the reply. The model can still reach that limit before finishing. The ring shows use of the remaining space. For the same provider, it caps its estimate at the training length when known. To fit the actual local request, Synapse uses the smaller of the configured window and the server’s `n_ctx`. The training length (`n_ctx_train`) is separate metadata.
 
 ## Before each local request
 
 1. The full request is rendered with the model's own chat template and counted with its own tokenizer. In live tests this matched the token count the server reported afterwards on every request.
 2. If it fits, it is sent unchanged.
-3. If it does not fit, older messages are compacted into notes.
-4. If automatic compaction is off, or the notes fail, the oldest messages are left out and the reply says how many.
+3. If it does not fit and automatic compaction is on, Synapse tries to summarise older messages.
+4. If the request still exceeds the limit, Synapse leaves out the oldest turns and reports how many messages it omitted.
 5. A single message that is too large on its own is refused, with its size and the space available.
 
 The app shows an estimate, marked with ≈, only for text the model has not measured yet.
 
 ## Compaction
 
-The most recent messages, up to 35% of the usable window, stay word for word. Everything before them becomes notes that travel with the oldest message kept.
+Automatic compaction aims to keep recent turns word for word in about 35% of the usable window. Synapse estimates their share from message lengths and keeps the pending message even if it exceeds that share. It summarises earlier turns into notes.
 
 - Your conversation is not changed. **Use the full history again** in the Context dialog removes the notes.
 - New notes are added below earlier ones. They are only rewritten once they pass 2,048 tokens, or a quarter of a window smaller than 8,192.
@@ -84,6 +84,6 @@ Select **Include earlier turns** below your draft to share earlier exchanges and
 
 ## What is stored
 
-One row per request in the local database: time, provider, model, conversation, status, token counts, estimated cost and duration. The latest plan limits are kept as well. Prompts and replies are never part of it. Stopped and failed requests are included, because their tokens were used.
+Each saved usage row contains the time, provider, model, conversation, status, token counts, estimated cost and duration. Synapse also keeps the latest plan limits. It stores no prompts or replies in usage records. Stopped and failed requests count when Synapse has identified the model and saved the row. An early failure can leave no row or context. A database write failure produces a warning.
 
 The code is in [context.py](../engine/context.py), [usage.py](../engine/usage.py), [quota.py](../engine/quota.py), `read_usage` in [agents.py](../engine/agents.py) and [tokens.ts](../apps/desktop/src/tokens.ts).
