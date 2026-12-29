@@ -48,8 +48,22 @@ async function finish(line) {
   program.end();
   return code;
 }
-const install = (version, target = home) =>
-  finish(`"${join(source, version, file(version))}" /S /NS /D=${target}`);
+const setup = (version, target = home) =>
+  `"${join(source, version, file(version))}" /S /NS /D=${target}`;
+const install = (...choice) => finish(setup(...choice));
+/** Ends an update in the middle, as a power cut would. */
+async function interrupt() {
+  const update = start(setup(newer)),
+    begun = ["synapse.old/engine/worker.py", "engine/python"];
+  let over;
+  update.code.then(() => (over = true));
+  while (!over && !begun.every((name) => existsSync(join(home, name))))
+    await sleep(20);
+  await run("taskkill.exe", ["/F", "/IM", file(newer)]);
+  await update.code;
+  update.end();
+  assert.ok(existsSync(join(home, "unfinished-installation.txt")));
+}
 const powershell = (command) =>
   run("powershell.exe", ["-NoProfile", "-Command", command], {
     env: { ...process.env, FOLDER: folder },
@@ -275,7 +289,9 @@ test("an update that cannot finish leaves the old version working", async () => 
   const backup = join(home, "synapse.old");
   assert.deepEqual(existsSync(backup) ? await readdir(backup) : [], []);
   assert.ok(!existsSync(backup), (await readdir(home)).join(", "));
-  // The new program is in place, but Windows refuses the folders of the new engine.
+  // The next try has to find the old version again. Its new program is in place, but
+  // Windows refuses the folders of the new engine.
+  await interrupt();
   const everyone = "*S-1-1-0";
   await run("icacls.exe", [home, "/deny", `${everyone}:(CI)(NP)(IO)(AD)`]);
   try {
@@ -291,13 +307,19 @@ test("an update that cannot finish leaves the old version working", async () => 
   await app.exit();
 });
 
-test("unrelated backups survive setup", async () => {
-  for (const name of ["engine.old", "synapse.old"]) {
+test("a repair leaves unrelated backups alone", async () => {
+  // A virus scanner may have taken the program away.
+  await rm(join(home, "synapse.exe"));
+  for (const [name, code] of [
+    ["engine.old", 0],
+    ["synapse.old", 2],
+  ]) {
     const backup = join(home, name);
     await mkdir(backup);
     const sentinel = join(backup, "mine.txt");
     await writeFile(sentinel, "mine");
-    assert.equal(await install(older), name === "engine.old" ? 0 : 2);
+    assert.equal(await install(older), code);
+    assert.ok(existsSync(join(home, "synapse.exe")));
     assert.equal(await readFile(sentinel, "utf8"), "mine");
     await rm(backup, { recursive: true });
   }
@@ -312,6 +334,7 @@ test("a folder of something else is left alone", async () => {
 });
 
 test("uninstalling removes everything except your data", async () => {
+  await interrupt();
   const uninstaller = join(home, "uninstall.exe");
   assert.equal(await finish(`"${uninstaller}" /S _?=${home}`), 0);
   // An uninstaller cannot delete itself while the test waits for it.

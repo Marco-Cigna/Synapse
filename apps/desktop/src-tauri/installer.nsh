@@ -6,6 +6,7 @@
 !define ENGINE "$INSTDIR\engine"
 !define OLD "$INSTDIR\synapse.old"
 !define NOTE "$INSTDIR\unfinished-installation.txt"
+!define NOTE_TEXT "This installation was interrupted. Start the installer again."
 
 AllowSkipFiles off
 Var Old
@@ -51,26 +52,27 @@ Var Old
   ${EndIf}
 !macroend
 
-!define RECOVERY "This installation was interrupted. Start the installer again."
-
-!macro OnlyOurs
+!macro ReadNote
+  StrCpy $R0 ""
   ${If} ${FileExists} "${NOTE}"
-    StrCpy $R0 ""
     FileOpen $R1 "${NOTE}" r
     FileRead $R1 $R0
     FileClose $R1
-    ${If} $R0 != "${RECOVERY}"
-      !insertmacro StopInstall "Choose another folder. $INSTDIR contains an unrelated installation note."
+  ${EndIf}
+!macroend
+
+!macro OnlyOurs
+  !insertmacro ReadNote
+  ${If} $R0 != "${NOTE_TEXT}"
+    ${If} ${FileExists} "${NOTE}"
+    ${OrIf} ${FileExists} "${OLD}"
+      !insertmacro StopInstall "Choose another folder. $INSTDIR already has a file or folder that this installer needs to create."
     ${EndIf}
-  ${Else}
-    ${If} ${FileExists} "${OLD}"
-      !insertmacro StopInstall "Check the backup in ${OLD} before installing again."
-    ${EndIf}
+    ; A virus scanner may have taken synapse.exe away, so the engine alone is enough.
     ${If} ${FileExists} "${ENGINE}"
     ${OrIf} ${FileExists} "${PROGRAM}"
       ${IfNot} ${FileExists} "${ENGINE}\worker.py"
       ${OrIfNot} ${FileExists} "${ENGINE}\NOTICES.txt"
-      ${OrIfNot} ${FileExists} "${PROGRAM}"
         !insertmacro StopInstall "Choose another folder. $INSTDIR contains files from another program."
       ${EndIf}
     ${EndIf}
@@ -120,7 +122,7 @@ Var Old
   !insertmacro CheckIfAppIsRunning "${PROGRAM}" "${PRODUCTNAME}"
   ClearErrors
   FileOpen $R1 "${NOTE}" w
-  FileWrite $R1 "${RECOVERY}"
+  FileWrite $R1 "${NOTE_TEXT}"
   FileClose $R1
   ${If} ${Errors}
     !insertmacro StopInstall "Cannot write the installation note in $INSTDIR."
@@ -187,19 +189,13 @@ FunctionEnd
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro OneAtATime
-  ${If} ${FileExists} "${NOTE}"
-    StrCpy $R0 ""
-    FileOpen $R1 "${NOTE}" r
-    FileRead $R1 $R0
-    FileClose $R1
-    ${If} $R0 == "${RECOVERY}"
-    ${AndIfNot} ${FileExists} "${OLD}\synapse.exe"
-      !insertmacro FinishCleanup
-    ${EndIf}
-  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   !insertmacro Remove "${ENGINE}"
+  !insertmacro ReadNote
+  ${If} $R0 == "${NOTE_TEXT}"
+    !insertmacro FinishCleanup
+  ${EndIf}
   RMDir "$INSTDIR"
 !macroend
