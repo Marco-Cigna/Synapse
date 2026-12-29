@@ -4,6 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
   copyFile,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -443,18 +444,28 @@ test("a repair leaves unrelated backups alone", async () => {
   assert.ok(!has(note));
   // A virus scanner may have taken the program away.
   await rm(join(home, "synapse.exe"));
-  for (const [name, code] of [
-    ["engine.old", 0],
-    ["synapse.old", 2],
-  ]) {
-    const backup = join(home, name);
-    await mkdir(backup);
-    const sentinel = join(backup, "mine.txt");
-    await writeFile(sentinel, "mine");
-    assert.equal(await install(older), code);
-    assert.ok(has("synapse.exe"));
-    assert.equal(await readFile(sentinel, "utf8"), "mine");
-    await rm(backup, { recursive: true });
+  // Someone moved Synapse to another drive and left a link in its place.
+  const moved = join(folder, "other drive");
+  await rename(home, moved);
+  await symlink(moved, home, "junction");
+  try {
+    for (const [name, code] of [
+      ["engine.old", 0],
+      ["synapse.old", 2],
+    ]) {
+      const backup = join(home, name);
+      await mkdir(backup);
+      const sentinel = join(backup, "mine.txt");
+      await writeFile(sentinel, "mine");
+      assert.equal(await install(older), code);
+      assert.ok(has("synapse.exe"));
+      assert.equal(await readFile(sentinel, "utf8"), "mine");
+      await rm(backup, { recursive: true });
+    }
+    assert.ok((await lstat(home)).isSymbolicLink());
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rename(moved, home);
   }
 });
 

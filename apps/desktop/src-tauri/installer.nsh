@@ -26,6 +26,7 @@ AllowSkipFiles off
 Var Old
 Var Ours
 Var Listed
+Var Link
 
 !define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your Windows account. It needs no administrator rights.$\r$\n$\r$\nPython and llama.cpp are included. Models and the Codex, Claude Code and Antigravity CLIs are not. ${PRODUCTNAME} uses the ones on your PC.$\r$\n$\r$\nClick Next to continue."
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes ${PRODUCTNAME} and keeps your data. If you select the box, everything ${PRODUCTNAME} saved goes too: conversations, project details, settings and worktrees. Your project folders stay, and so does a data folder outside ${PRODUCTNAME}'s own folders."
@@ -39,6 +40,7 @@ Var Listed
   !undef MUI_FINISHPAGE_NOAUTOCLOSE
   Function OpenSetup
     !insertmacro OneAtATime
+    !insertmacro HoldLink
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
     nsis_tauri_utils::SemverCompare "${VERSION}" $R0
     Pop $R0
@@ -155,6 +157,16 @@ Var Listed
 !macro IsLink folder
   System::Call 'kernel32::GetFileAttributesW(w "${folder}") i .R0'
   IntOp $R0 $R0 & 0x400
+!macroend
+
+; Someone may have moved the installation and put a link in its place. RMDir takes a link away
+; even if the folder behind it is not empty. An open handle keeps it.
+!macro HoldLink
+  !insertmacro IsLink $INSTDIR
+  ${If} $R0 <> 0
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR", i 0x80000000, i 3, p 0, i 3, i 0x02200000, p 0) p .R0'
+    StrCpy $Link $R0
+  ${EndIf}
 !macroend
 
 ; Sets the variable to "mark" or "note" if the files in the folder are Synapse's.
@@ -368,9 +380,12 @@ Function .onInstFailed
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ; The template made this folder before anything else.
-  SetOutPath $TEMP
-  RMDir "$INSTDIR"
+  ; The template made this folder before anything else. It never makes a link.
+  !insertmacro IsLink $INSTDIR
+  ${If} $R0 = 0
+    SetOutPath $TEMP
+    RMDir "$INSTDIR"
+  ${EndIf}
 FunctionEnd
 
 !macro RemoveData path
@@ -385,6 +400,7 @@ FunctionEnd
   ${If} $EXEDIR != $INSTDIR
     !insertmacro OneAtATime
   ${EndIf}
+  !insertmacro HoldLink
   !insertmacro FindOurs
   ${If} $Listed != ""
   ${AndIf} $Listed != $INSTDIR
@@ -450,6 +466,12 @@ FunctionEnd
       !insertmacro Say "${PRODUCTNAME} is removed, but Windows could not delete everything in ${OLD}. Delete that folder yourself."
     ${EndIf}
   ${EndIf}
-  RMDir "$INSTDIR"
+  ; The folder behind a link goes first, and the link only if that worked.
+  System::Call 'kernel32::CloseHandle(p $Link)'
+  !insertmacro RealName $INSTDIR
+  System::Call 'kernel32::RemoveDirectoryW(w "\\?\$R2") i .R0'
+  ${If} $R0 <> 0
+    RMDir "$INSTDIR"
+  ${EndIf}
   SetDetailsPrint both
 !macroend
