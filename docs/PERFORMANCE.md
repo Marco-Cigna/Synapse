@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Roadmap](ROADMAP.md) · [Context and usage](CONTEXT.md)
 
-These numbers come from one **reference PC**, a Windows 11 desktop with 10 GB of graphics memory. Yours will differ. Run [the benchmark](../tools/bench.py) on your own model before changing GPU layers or threads:
+These numbers come from one **reference PC**, a Windows 11 desktop whose graphics memory is too small for the larger model below. Yours will differ. Run [the benchmark](../tools/bench.py) on your own model before changing GPU layers or threads:
 
 ```powershell
 .venv\Scripts\python tools\bench.py C:\llama.cpp C:\Models\model.gguf --layers 40 --threads 4,8
@@ -29,7 +29,7 @@ llama.cpp b13529, 128 prompt tokens, 24 generated tokens, 2 repeats, batch 128 a
 | Qwen 4B | Vulkan | 4 | 99 requested | 2,905.64 | 154.10 |
 | Qwen 4B | CUDA | 4 | 99 requested | 3,500.82 | 167.04 |
 
-**What this shows.** A 27B model that does not fit in 10 GB of graphics memory gained about 44% decode speed from 8 threads instead of 4. CUDA read the short prompt faster, and neither backend was faster at everything.
+**What this shows.** The 27B model, which did not fit in the graphics memory, gained about 44% decode speed from 8 threads instead of 4. CUDA read the short prompt faster, and neither backend was faster at everything.
 
 **Automatic GPU layers** are the default because they suit PCs that have not been measured. They leave 1 GiB of graphics memory free. A model much larger than the card can still leave little memory for other programs, as an earlier trial with the 27B model did, so set the layers by hand for those.
 
