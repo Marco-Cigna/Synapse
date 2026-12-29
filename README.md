@@ -19,15 +19,15 @@ Synapse runs on Windows. The [changelog](CHANGELOG.md) lists what is new, and th
 
 ## Install
 
-The installer may need internet access to download WebView2 if it is missing. Install Git for patch reviews and for Codex when starting a fresh process. Install the tools your project needs to run its tests.
-
-You need 64-bit Windows 11 or 10.
+You need 64-bit Windows 11 or 10. To review patches, you also need [Git](https://git-scm.com/download/win) and whatever your project's tests use.
 
 ### With the installer
 
 The first installer has not been published yet. Until then, install [from source](#from-source).
 
-Download the file that ends in `-setup.exe` from the [releases page](https://github.com/Marco-Cigna/Synapse/releases) and open it. It brings Python and llama.cpp for NVIDIA, AMD and Intel graphics, so only a model is missing. It installs for your Windows account and needs no administrator.
+Download the file that ends in `-setup.exe` from the [releases page](https://github.com/Marco-Cigna/Synapse/releases) and open it. It brings Python and llama.cpp for NVIDIA, AMD and Intel graphics, so only a model is missing. It installs for your Windows account and needs no administrator. If your PC lacks Microsoft WebView2, which Windows 11 includes, the installer downloads it.
+
+The installer has no Windows signature yet. Windows therefore shows **Windows protected your PC**. Select **More info**, then **Run anyway**. Where [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions) is on, Windows blocks Synapse.
 
 ### From source
 

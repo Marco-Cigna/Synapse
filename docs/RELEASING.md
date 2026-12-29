@@ -9,7 +9,7 @@ Two signatures are involved. One does not replace the other.
 | Signature | Checked by | Without it |
 |---|---|---|
 | Update signature, made with a key that you create | Synapse, before it installs an update | Installed copies cannot update themselves |
-| Windows signature, made with a certificate that you apply for | Windows, when someone opens the installer | Windows warns about an unknown publisher. Where Smart App Control is on, it blocks Synapse. |
+| [Windows signature](#windows-signature), made with a certificate | Windows, when someone opens the installer | Windows warns about an unknown publisher. Where Smart App Control is on, it blocks Synapse. |
 
 ## Before the first release
 
@@ -31,28 +31,27 @@ A copy that was built without the public key can never update itself, so do this
 
 If you lose the key, installed copies refuse every later version, and everyone has to download the next one by hand. If someone else gets the key and access to the releases page, they can put their own program on every PC that updates.
 
-### Certificate
+### Windows signature
 
-The certificate decides which name Windows shows as the publisher. For a person this is their legal name, so choose before you apply. The options in December 2026:
+Synapse uses free signing only. The first release has no Windows signature, because [SignPath Foundation](https://signpath.org/terms), which signs open-source projects for free, only accepts projects that are already released in the form that it should sign. Until it signs Synapse:
 
-| Option | Who can get it | Name shown | Where it signs |
-|---|---|---|---|
-| [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) | People in the US and Canada. Organisations there and in the EU, the UK and [some other countries](https://learn.microsoft.com/en-us/azure/artifact-signing/faq). | Yours | Any PC, or GitHub |
-| [Certum Open Source Code Signing](https://shop.certum.eu/open-source-code-signing-on-simplysign.html) | People who maintain an open-source project | "Open Source Developer" and your name | Your PC, with the SimplySign app |
-| [SignPath Foundation](https://signpath.org/terms) | Open-source projects that already have a release. Free. | SignPath Foundation | Its own servers, from a GitHub build |
+- Windows shows **Windows protected your PC**. People have to select **More info** and then **Run anyway**. This comes back [with every version](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation), because a file without a signature starts without a reputation.
+- Where [Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview) is on, Windows blocks Synapse.
 
-A new certificate does not end the SmartScreen warning at once. That takes a history of downloads, [also with an EV certificate](https://v2.tauri.app/distribute/sign/windows/).
+The [README](../README.md#with-the-installer) says so to everyone who downloads it. After the first release, [apply](https://signpath.org/apply). SignPath decides which projects it accepts and expects:
 
-`SYNAPSE_SIGN_COMMAND` is the command that signs one file. `%1` stands for the file. The command is split at its spaces, so put the folder of `signtool.exe` on `PATH`:
+- an open-source licence for everything in the installer except system libraries. Ask whether the Visual C++ files that llama.cpp needs count as such.
+- two-factor sign-in on GitHub and SignPath for everyone who takes part, and your approval of each release.
+- a **Code signing policy** on the README and the releases page with its own wording, the people who review and approve, and what Synapse sends over the internet. Add it when the project is accepted, not before.
 
-```powershell
-$env:SYNAPSE_SIGN_COMMAND = 'signtool sign /a /fd SHA256 /tr http://time.certum.pl /td SHA256 %1'
-```
+Windows then names SignPath Foundation as the publisher. The signing happens on its servers. [Its step](https://docs.signpath.io/trusted-build-systems/github) in [release.yml](../.github/workflows/release.yml) sends an uploaded artifact and fetches the signed one:
 
-A build then signs about 75 files: Synapse, the installer, the uninstaller, and the parts of Python and llama.cpp that nobody has signed. Smart App Control checks each of them.
+- For the installer, put it before **Sign the update**, because the update signature covers the finished file.
+- `synapse.exe` needs its own step before the installer is built. NSIS installers are not among [the packages that SignPath can open](https://docs.signpath.io/artifact-configuration/reference).
 
-- **On GitHub**, give the `build` job in [release.yml](../.github/workflows/release.yml) `environment: release` and pass the command and its secrets to `tools/package.py`.
-- **With SignPath**, the finished installer is signed. Do that before `tools/sign.py`, because the update signature covers the finished file. SignPath does not sign the parts that come from other projects.
+SignPath signs only Synapse's own programs. Python and llama.cpp stay as they are, so Smart App Control may still block those.
+
+The Microsoft Store is another [free way](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options). It signs the package itself, but Synapse would first need an MSIX package.
 
 ## Each release
 
@@ -77,7 +76,7 @@ A build then signs about 75 files: Synapse, the installer, the uninstaller, and 
 5. Publish the draft. Installed copies find it from that moment, because they ask for the latest published release. A pre-release is not offered to them.
 6. After the first release, remove "The first installer has not been published yet" from the [README](../README.md#with-the-installer) and update the [roadmap](ROADMAP.md).
 
-To try the workflow without a release, start it by hand on the **Actions** page. It then stops after the build.
+To try the workflow without a release, start it by hand on the **Actions** page. It then stops after the build. GitHub offers this once `release.yml` is on `main`.
 
 To do it without GitHub, run `tools\package.py`, then `tools\sign.py` with the path of the installer, and upload the three files yourself.
 

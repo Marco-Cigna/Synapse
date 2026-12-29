@@ -4,11 +4,7 @@
 
 Puts the engine, Python with its packages, llama.cpp and their licences into one folder and
 adds the desktop program. Every download is checked against downloads.json, and no program
-may need a library that a clean Windows PC lacks.
-
-SYNAPSE_SIGN_COMMAND signs one file with a certificate, for example
-"signtool sign /a /fd SHA256 %1". It is split at the spaces. docs/RELEASING.md explains the
-choices."""
+may need a library that a clean Windows PC lacks. docs/RELEASING.md explains the rest."""
 
 import hashlib
 import json
@@ -202,15 +198,7 @@ def build(extra, fresh=True):
     if fresh:
         run(shutil.which("node"), "node_modules/vite/bin/vite.js", "build", cwd=APP)
         assemble()
-    signing = env.get("SYNAPSE_SIGN_COMMAND")
-    if signing:
-        # Tauri signs the programs and DLLs, but not this kind of library.
-        for path in STAGE.rglob("*.pyd"):
-            run(*(part.replace("%1", str(path)) for part in signing.split()))
-    settings = WORK / "build.json"
-    windows = {"signCommand": signing} if signing else {}
-    settings.write_text(json.dumps({"bundle": {"windows": windows}}), "utf8")
-    configs = [APP / "src-tauri/tauri.installer.conf.json", *extra, settings]
+    configs = [APP / "src-tauri/tauri.installer.conf.json", *extra]
     output = BUILD / "release/bundle/nsis"
     shutil.rmtree(output, ignore_errors=True)
     options = (x for config in configs for x in ("--config", Path(config).resolve()))
@@ -219,7 +207,6 @@ def build(extra, fresh=True):
     check_private([BUILD / "release/synapse.exe"], [ROOT, Path.home()])
     (installer,) = output.glob("*-setup.exe")
     print(f"{installer}, {installer.stat().st_size / 1e6:.0f} MB")
-    print("Signed for Windows" if signing else "Not signed for Windows")
     return installer
 
 

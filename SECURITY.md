@@ -20,6 +20,7 @@
 - **Project tests are not sandboxed.** They run with your Windows permissions. A worktree separates files, not access.
 - **Git settings of a project can run programs,** for example content filters. Synapse turns off hooks, but only open repositories you trust.
 - **Stored data is not encrypted.** Anyone who can read your Windows profile can read your conversations.
+- **The installer has no Windows signature yet,** so Windows cannot tell you who made it. Download it only from the [releases page](https://github.com/Marco-Cigna/Synapse/releases) of this project.
 - **The program folder belongs to your account.** The installer needs no administrator, so other programs that run as you can change Synapse.
 - **CLIs follow their own rules** for tools, storage and data retention.
 - **Model files are parsed by native code.** Download them from sources you trust.

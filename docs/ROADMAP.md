@@ -18,7 +18,7 @@ Synapse [installs from source](../README.md#from-source) on Windows 10 and 11. T
 
 ## Next
 
-- **First installer.** It includes Python, llama.cpp and the licences of third parties, and updates from inside the app. A [rehearsal](RELEASING.md#each-release) installs, updates and removes it automatically. Before it is published, it needs an update key, a signing certificate, protected release tags and environment, and a test on a clean PC.
+- **First installer.** It includes Python, llama.cpp and the licences of third parties, and updates from inside the app. A [rehearsal](RELEASING.md#each-release) installs, updates and removes it automatically. Before it is published, it needs an update key, protected release tags and environment, and a test on a clean PC. The first release has [no Windows signature](RELEASING.md#windows-signature), because free signing is only open to projects that are already published.
 - **CLI verification.** Synapse's counts for Codex agree with Codex's own log, and that log agrees with [the daily total that OpenAI reports](CONTEXT.md#what-each-provider-reports). Look for a similar figure from Anthropic and Google, whose CLIs report only the share of a plan that is used.
 - **Screen readers.** Names, roles and announcements are checked automatically. Try the key workflows with Narrator and NVDA, ideally with people who use them every day.
 
