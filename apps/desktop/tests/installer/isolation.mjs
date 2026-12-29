@@ -1304,6 +1304,12 @@ export function createProcessTracker({
         }
         return res;
       },
+      /** Closes the window as its own button would. */
+      async closeWindow(timeoutMs = 5000) {
+        const res = await call("close_windows", {}, timeoutMs);
+        if (res?.ok !== true)
+          throw Error(`${label} has no window to close (${res?.error || 0})`);
+      },
       /** Ends the program on purpose, as a crash or a power cut would. */
       async interrupt(timeoutMs = 8000) {
         const res = await call("terminate", { timeoutMs }, timeoutMs + 2000);
@@ -2035,6 +2041,17 @@ export function createProcessTracker({
   };
 }
 
+/** The status once nothing runs any more, or the last one when the time is up. */
+async function settled(session, settleTimeoutMs, statusTimeoutMs) {
+  const deadline = Date.now() + settleTimeoutMs;
+  for (;;) {
+    const st = await session.status(statusTimeoutMs);
+    if (st?.ok !== true || !st.activeProcesses || Date.now() >= deadline)
+      return st;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
 export async function finishHiddenCommand(
   tracker,
   env,
@@ -2065,12 +2082,7 @@ export async function finishHiddenCommand(
   let terminateAttempted = false;
   try {
     code = await session.waitExit(timeoutMs);
-    const settleBy = Date.now() + settleTimeoutMs;
-    let st = await session.status(statusTimeoutMs);
-    while (st?.ok === true && st.activeProcesses > 0 && Date.now() < settleBy) {
-      await new Promise((r) => setTimeout(r, 200));
-      st = await session.status(statusTimeoutMs);
-    }
+    const st = await settled(session, settleTimeoutMs, statusTimeoutMs);
     if (
       st?.ok === true &&
       st.rootExited === true &&
@@ -2133,15 +2145,18 @@ export async function exitManagedApp({
   session,
   label,
   waitTimeoutMs = 8000,
+  // The browser of the window ends a moment after the app.
+  settleTimeoutMs = 8000,
   statusTimeoutMs = 3000,
   terminateTimeoutMs = 8000,
 }) {
   let failure = null;
   let terminateAttempted = false;
   try {
-    await app.closeGraceful();
+    await session.closeWindow();
     await session.waitExit(waitTimeoutMs);
-    const st = await session.status(statusTimeoutMs);
+    app.leave();
+    const st = await settled(session, settleTimeoutMs, statusTimeoutMs);
     if (
       st?.ok === true &&
       st.rootExited === true &&
@@ -2207,6 +2222,8 @@ export async function launchManagedApp({
   gate = null,
   verifyConfigFn = verifyConfig,
   waitTimeoutMs = 8000,
+  // The browser of the window ends a moment after the app.
+  settleTimeoutMs = 8000,
   statusTimeoutMs = 3000,
   terminateTimeoutMs = 8000,
 }) {
@@ -2256,6 +2273,7 @@ export async function launchManagedApp({
       session,
       label,
       waitTimeoutMs,
+      settleTimeoutMs,
       statusTimeoutMs,
       terminateTimeoutMs,
     });

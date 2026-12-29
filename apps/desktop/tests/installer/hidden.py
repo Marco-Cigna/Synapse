@@ -34,11 +34,13 @@ TOKEN_QUERY = 0x0008
 TOKEN_ELEVATION_CLASS = 20
 WINDOWS_TO_UNIX_EPOCH_TICKS = 116444736000000000
 WM_GETTEXT = 0x000D
+WM_CLOSE = 0x0010
 WM_COMMAND = 0x0111
 BM_GETCHECK = 0x00F0
 BM_SETCHECK = 0x00F1
 BST_CHECKED = 1
-GWL_STYLE = -16
+GWL_STYLE, GWL_EXSTYLE = -16, -20
+WS_EX_TOOLWINDOW = 0x80
 BS_TYPE_MASK = 0xF
 BS_AUTOCHECKBOX = 3
 IDOK, IDCANCEL = 1, 2
@@ -209,6 +211,11 @@ class Win32Backend:
         for ask in self.user.IsWindowVisible, self.user.IsWindowEnabled:
             ask.argtypes = [w.HWND]
             ask.restype = w.BOOL
+        self.user.GetWindowThreadProcessId.argtypes = [
+            w.HWND,
+            ctypes.POINTER(w.DWORD),
+        ]
+        self.user.GetWindowThreadProcessId.restype = w.DWORD
         self.user.GetWindowLongW.argtypes = [w.HWND, ctypes.c_int]
         self.user.GetWindowLongW.restype = w.LONG
         self.user.GetDlgItem.argtypes = [w.HWND, ctypes.c_int]
@@ -467,6 +474,18 @@ class Win32Backend:
 
     def press(self, window, number, button):
         self.user.PostMessageW(window, WM_COMMAND, number, button)
+
+    def close_windows(self, desktop, pid):
+        """Closes what the taskbar shows of a program, as its own button would.
+        Returns how many windows that were."""
+        closed, owner = 0, w.DWORD()
+        for window in self._visible(self.user.EnumDesktopWindows, desktop):
+            self.user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+            style = self.user.GetWindowLongW(window, GWL_EXSTYLE)
+            # The app's own message windows have to stay until it has ended.
+            if owner.value == pid and not style & WS_EX_TOOLWINDOW:
+                closed += bool(self.user.PostMessageW(window, WM_CLOSE, 0, 0))
+        return closed
 
     def query_token_elevation(self):
         token_handle = w.HANDLE()
@@ -777,6 +796,19 @@ class SessionController:
             elif expected:
                 self.backend.terminate_job(self.job, UNEXPECTED_PAGE)
 
+    def close_windows(self):
+        closed = []
+
+        def work():
+            self.backend.use_desktop(self.desktop)
+            closed.append(self.backend.close_windows(self.desktop, self.pid))
+
+        # Only a thread on that desktop reaches its windows, and it cannot leave it again.
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+        return sum(closed)
+
     def _job_members(self):
         members = []
         for pid in self.backend.query_job_pids(self.job):
@@ -821,6 +853,14 @@ class SessionController:
                 "exitCode": code,
                 "activeProcesses": active,
                 "processes": members,
+            }
+        if cmd == "close_windows":
+            closed = self.close_windows()
+            return {
+                "id": req_id,
+                "ok": closed > 0,
+                "token": self.token,
+                "closed": closed,
             }
         if cmd == "terminate":
             timeout_ms = max(0, int(req.get("timeoutMs", 5000)))

@@ -100,6 +100,7 @@ function createFakeHiddenSpawner({
   capturedRestart = null,
   waitCapturedResult = null,
   settlesAfter = 0,
+  windows = 1,
   shows = [],
   onCommandLine,
   onEvent,
@@ -221,6 +222,10 @@ function createFakeHiddenSpawner({
             stateActive = 0;
           }
           proc.stdout.write(JSON.stringify(reply) + "\n");
+        } else if (req.cmd === "close_windows") {
+          proc.stdout.write(
+            JSON.stringify({ id: req.id, ok: windows > 0, token }) + "\n",
+          );
         } else if (req.cmd === "terminate") {
           if (throwOnTerminate) {
             proc.emit("error", Error("synthetic terminate pipe failure"));
@@ -485,6 +490,48 @@ test("an uninstaller may go on in a copy of itself, and its pages are reported",
   assert.deepEqual([asked, seen], [[["Welcome", "Ready"]], shown]);
   assert.equal(tracker.sessions[0].verifiedClosed, true);
   await assert.rejects(finish(), /required forced stop/);
+});
+
+test("the app is closed through its window, and its browser may end a moment later", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "synapse-iso-window-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  for (const [change, fault] of [
+    [{ activeProcesses: 1, settlesAfter: 2 }, null],
+    [{ windows: 0 }, /App\(shown\) has no window to close/],
+  ]) {
+    const cmds = [];
+    const left = [];
+    const workspace = await createIsolatedWorkspace({ baseDir: base });
+    const tracker = createProcessTracker({
+      workspace,
+      identity: deriveIdentity("babe1234"),
+      ops: createOps({
+        spawnHidden: createFakeHiddenSpawner({
+          ...change,
+          onEvent: ({ cmd }) => cmds.push(cmd),
+        }),
+      }),
+    });
+    const app = await launchManagedApp({
+      tracker,
+      workspace,
+      label: "shown",
+      verifyConfigFn: async () => {},
+      attach: async () => ({ leave: () => left.push(cmds.at(-1)) }),
+    });
+    if (fault) await assert.rejects(() => app.exit(), fault);
+    else {
+      await app.exit();
+      assert.deepEqual(cmds, [
+        "close_windows",
+        ...["status", "status", "status"],
+        "close",
+      ]);
+      assert.deepEqual(left, ["close_windows"]);
+    }
+    assert.equal(app.session.verifiedClosed, !fault);
+    assert.equal(app.session.forcedTermination, Boolean(fault));
+  }
 });
 
 test("the program folder has exactly the length that is asked for", async (t) => {
@@ -822,9 +869,10 @@ test("finish and app.exit record forced intervention before awaiting, reject imm
       workspace: ws,
       clockExe,
       label: "surviving-child",
+      settleTimeoutMs: 60,
       attach: async (profile) => {
         await writeCleanSyntheticProfile(profile.ebWebView);
-        return { closeGraceful: async () => {} };
+        return { leave() {} };
       },
     });
     await assert.rejects(() => app.exit(), /required forced stop/);
@@ -878,7 +926,7 @@ test("finish and app.exit record forced intervention before awaiting, reject imm
       waitTimeoutMs: 60,
       attach: async (profile) => {
         await writeCleanSyntheticProfile(profile.ebWebView);
-        return { closeGraceful: async () => {} };
+        return { leave() {} };
       },
     });
     await assert.rejects(() => app.exit(), /did not exit within/);
@@ -929,7 +977,7 @@ test("finish and app.exit record forced intervention before awaiting, reject imm
       label: "clean-exit",
       attach: async (profile) => {
         await writeCleanSyntheticProfile(profile.ebWebView);
-        return { closeGraceful: async () => {} };
+        return { leave() {} };
       },
     });
     await app.exit();
@@ -1003,6 +1051,7 @@ test("finish and app.exit record forced intervention before awaiting, reject imm
     let forcedCount = 0;
     let markedCount = 0;
     const bareSession = {
+      closeWindow: async () => {},
       forcedTermination: false,
       verifiedClosed: false,
       containedClosed: false,
@@ -1025,9 +1074,10 @@ test("finish and app.exit record forced intervention before awaiting, reject imm
     await assert.rejects(
       () =>
         exitManagedApp({
-          app: { closeGraceful: async () => {} },
+          app: { leave() {} },
           session: bareSession,
           label: "bare",
+          settleTimeoutMs: 0,
         }),
       /required forced stop/,
     );
@@ -2696,7 +2746,7 @@ test("Python rehearse.py and hidden.py offline helpers enforce isolation, held-h
   t.after(() => rm(base, { recursive: true, force: true }));
 
   const script = `
-import ctypes, json, os, sys, tempfile
+import ctypes, json, os, sys, tempfile, threading
 from pathlib import Path
 
 sys.path.insert(0, r"${join(REPO_ROOT, "tools")}")
@@ -3044,6 +3094,24 @@ assert follow(["Welcome", "Ready"]) == (["Welcome", "Ready"], None)
 assert follow(["Welcome", "Other"]) == (["Welcome"], hidden.UNEXPECTED_PAGE)
 assert follow(["Welcome"]) == (["Welcome"], hidden.UNEXPECTED_PAGE)
 assert follow([]) == ([], None)
+
+# 12. hidden.py closes the windows of the program itself, on their desktop
+class FakeWindowsBackend:
+    def __init__(self, count): self.count, self.calls = count, []
+    def use_desktop(self, desktop): self.calls.append(("use", desktop, threading.get_ident()))
+    def close_windows(self, desktop, pid):
+        self.calls.append(("close", desktop, threading.get_ident(), pid))
+        return self.count
+
+for count in 1, 0:
+    windows = FakeWindowsBackend(count)
+    controller = hidden.SessionController(windows, "app.exe", "tok", None)
+    controller.desktop, controller.pid = "hidden", 41
+    reply = controller.handle_command({"id": 5, "token": "tok", "cmd": "close_windows"})
+    assert reply == {"id": 5, "ok": count > 0, "token": "tok", "closed": count}
+    (_, *using), (_, *closing, pid) = windows.calls
+    assert using == closing and using[0] == "hidden" and pid == 41
+    assert using[1] != threading.get_ident()
 
 started = []
 hidden._run_session = lambda *args, **options: started.append((*args, options["pages"]))

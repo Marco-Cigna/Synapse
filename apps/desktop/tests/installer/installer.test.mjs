@@ -198,11 +198,6 @@ async function attach(profileRecord, seconds = 30) {
   });
   await app.until(() => document.querySelector(".shell, .empty [role=alert]"));
   app.leave = cdp.close;
-  app.closeGraceful = async () => {
-    await app.run(() => window.close()).catch(() => {});
-    await cdp.closeBrowser(2000).catch(() => {});
-    cdp.close();
-  };
   return app;
 }
 
