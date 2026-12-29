@@ -13,7 +13,7 @@ A model can only read a limited number of tokens at once. Synapse measures that 
 | Ring beside the send button | Share of the usable window in use, including your draft. Amber from 80%. It turns red at 100% when automatic compaction is off. |
 | **Context** (click the ring, or type `/context`) | Tokens held by instructions, notes, conversation and draft, plus free space and the part held for the reply. |
 | Line in the conversation | Where earlier messages were compacted. **View notes** shows exactly what the model kept. |
-| Each reply | Time, tokens in and tokens out. Hover for cache, reasoning, cost and model. |
+| Each reply | Time, tokens in and tokens out. Expand it for cache, reasoning, cost and model. |
 | **Usage** (sidebar, or type `/usage`) | Totals, tokens per day, a table by model, and the plan limits of each enabled CLI. |
 
 `/compact` makes room straight away. Add a focus to keep more detail on one subject: `/compact the database schema`. The same actions are in Ctrl+K.
@@ -78,12 +78,12 @@ Input always includes cached tokens. A count that a provider does not report is 
 - When Claude Code reports cumulative usage for a reused process, Synapse subtracts the previous totals before recording the reply.
 - Plan limits do not come with replies. Opening **Usage** [asks each enabled CLI](INTEGRATION.md#clis) for them, at most once a minute. This takes a few seconds and sends no prompt. It needs a sign-in with a plan, Claude Code 2.1.273 or later and Antigravity 1.5.22 or later. If a check fails, the last known figures stay until their limit resets.
 - Cost is an estimate made by the CLI. Your bill comes from the provider.
-- CLI counts come from the CLI, which gets them from its provider. On 23 December 2026, the counts of three live Codex replies matched the totals in Codex's own log. An independent check is still missing. OpenAI reports a daily total for the whole account, so it needs a time when nothing else uses that account. Claude Code and Antigravity report only the share of the plan that is used.
+- CLI counts come from the CLI, which gets them from its provider. On 23 December 2026, the counts of three live Codex replies matched the totals in Codex's own log. All replies that this log held for one whole day came to within 0.1% of the total that OpenAI reports for the account and day. A single reply cannot be checked like this, because OpenAI's total covers every use of the account and arrives hours later. Claude Code and Antigravity report only the share of the plan that is used.
 
 Select **Include earlier turns** below your draft to share earlier exchanges and compacted notes for that message. The option resets after sending or switching providers. With [Keep warm](INTEGRATION.md#keeping-a-cli-ready) enabled, Claude Code can continue a matching conversation in memory if you select the option before you start typing. Messages without that selection always start with fresh context.
 
 ## What is stored
 
-One row per request in the local database: time, provider, model, conversation, status, token counts, estimated cost and duration. The latest plan limits are kept as well. Prompts and replies are never part of it. Stopped and failed requests are included, because their tokens were used.
+One row per request in the local database: time, provider, model, conversation, status, token counts, estimated cost and duration. The latest plan limits are kept as well. Prompts and replies are never part of it. Stopped and failed requests are included, because their tokens were used. A stopped local reply shows no output count, since llama.cpp only reports it at the end.
 
 The code is in [context.py](../engine/context.py), [usage.py](../engine/usage.py), [quota.py](../engine/quota.py), `read_usage` in [agents.py](../engine/agents.py) and [tokens.ts](../apps/desktop/src/tokens.ts).

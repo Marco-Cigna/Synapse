@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Roadmap](ROADMAP.md) · [Context and usage](CONTEXT.md)
 
-These numbers come from one **reference PC**, a Windows 11 desktop with a 12-core processor, 32 GB of memory and a graphics card with 10 GB. Yours will differ. Run [the benchmark](../tools/bench.py) on your own model before changing GPU layers or threads:
+These numbers come from one **reference PC**, a Windows 11 desktop with 10 GB of graphics memory. Yours will differ. Run [the benchmark](../tools/bench.py) on your own model before changing GPU layers or threads:
 
 ```powershell
 .venv\Scripts\python tools\bench.py C:\llama.cpp C:\Models\model.gguf --layers 40 --threads 4,8

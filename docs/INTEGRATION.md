@@ -15,7 +15,7 @@ Engine (Python, LangChain, LangGraph)
 
 The window starts the engine when it opens and stops it on exit. One request runs at a time. The engine starts llama.cpp on the first local request, with a random port and a new key, and unloads it after 15 idle minutes or when free memory runs low. LangChain tracing is off.
 
-Every message and task runs through [one LangGraph workflow](../engine/workflow.py). The provider shown beside the message box sets its path, so no extra model call is needed to choose one. A local request first fits the conversation into the window, then answers. A CLI request goes to that CLI and nothing else. If a request fails, Synapse shows the error. It never repeats the request or switches to another provider.
+Every message and task runs through [one LangGraph workflow](../engine/workflow.py). The provider shown beside the message box sets its path, so no extra model call is needed to choose one. A local request first fits the conversation into the window, then answers. A CLI request goes to that CLI and nothing else. If a request fails, Synapse shows the error. It never repeats the request or switches to another provider. **Retry** sends it again to the provider of that reply, whichever is selected now.
 
 ## Settings
 
@@ -76,15 +76,15 @@ This removes the CLI's own startup from the wait, not the time its provider take
 
 Synapse keeps at most one idle CLI. Starting a warm CLI for another project, conversation or provider replaces it. **Workspace defaults & memory → Unload after** sets the idle limit. Saving settings, cancelling a run or closing the app also releases the process. If a CLI exits between turns, the next message starts a new process. If it fails during a turn, check the partial reply before retrying. Synapse never resends a failed prompt automatically.
 
-All three adapters have streamed live replies. Comparing usage totals with account statements remains a [separate check](ROADMAP.md#next).
+All three adapters have streamed live replies. For Codex, the token counts were also [compared with OpenAI's daily total](CONTEXT.md#what-each-provider-reports).
 
 ### Using a subscription
 
-You can sign in to a CLI with your own plan or with an API key. You do that in the CLI, and Synapse never reads the sign-in or its tokens. It starts the unmodified program. Position on 22 December 2026:
+You can sign in to a CLI with your own plan or with an API key. You do that in the CLI, and Synapse never reads the sign-in or its tokens. It starts the unmodified program. This is what the providers' pages said in December 2026:
 
 | Provider | Position |
 |---|---|
-| Anthropic | Sign in through Claude Code. See the authentication requirements and terms in [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). |
+| Anthropic | [Its terms](https://code.claude.com/docs/en/legal-and-compliance) let you sign in to the unmodified Claude Code with your own plan, also where another product runs it. They ask developers to use API keys, and do not mention apps that start an installed Claude Code. To be certain, use an API key. |
 | Google | Section 6 of the [Antigravity terms](https://antigravity.google/terms) permits running unmodified Antigravity in a third-party interface over the Agent Client Protocol, which is what Synapse does. |
 | OpenAI | We found no rule about apps that start an installed Codex. OpenAI [recommends API keys](https://learn.chatgpt.com/docs/auth) for automated jobs. |
 
@@ -107,7 +107,7 @@ The defaults suit most PCs. To change them, start from [machine.example.json](pr
 
 | Key | Meaning | Default |
 |---|---|---|
-| `install` | Program folder, from source only | `%LOCALAPPDATA%\Programs\Synapse` |
+| `install` | Program folder, from source only. A new folder, or one with an earlier version | `%LOCALAPPDATA%\Programs\Synapse` |
 | `data` | Conversations, settings and worktrees | `%LOCALAPPDATA%\app.synapse.workspace\data` |
 | `python` | Python 3.12 that already has the packages | The one from the installer, or an environment in the program folder |
 | `runtimes.vulkan`, `runtimes.cuda` | llama.cpp folders | The Vulkan build from the installer, otherwise `%LOCALAPPDATA%\app.synapse.workspace\runtime\…` |
