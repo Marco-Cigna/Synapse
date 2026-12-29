@@ -54,7 +54,9 @@ Every change is [tested in both directions](../tools/rollback.py) against each e
 
 ## Uninstall
 
-Uninstalling removes the program and keeps your data. If you select **Also delete all Synapse data, including your conversations**, the whole folder `%LOCALAPPDATA%\app.synapse.workspace` goes, with the llama.cpp builds and the worktrees in it. A data folder in another place stays, and so does whatever a link leads to. Delete those yourself.
+Uninstalling removes the program and keeps your data. If you select **Also delete all Synapse data, including your conversations**, the whole folder `%LOCALAPPDATA%\app.synapse.workspace` goes, with the llama.cpp builds and the worktrees in it. So does a folder of that name in `%APPDATA%`. A data folder anywhere else stays, and so does whatever a link leads to. Delete those yourself.
+
+The installer and the uninstaller recognise Synapse's own files by `updates-replace-this-folder.txt` in the `engine` folder. Without it they change nothing and say so. If the files really are Synapse's, delete `engine` yourself, then uninstall Synapse and install it again. Your data stays.
 
 ## Changing what is stored
 

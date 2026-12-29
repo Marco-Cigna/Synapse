@@ -117,6 +117,17 @@ async function uninstall(...options) {
   while (await running()) await sleep(200);
   program.end();
 }
+/** Someone's own llama.cpp, linked in the place of the included one. */
+async function link() {
+  const place = join(home, "engine/runtime/vulkan"),
+    own = join(folder, "own");
+  await put(own, ["llama-server.exe"]);
+  await rm(place, { recursive: true, force: true });
+  await mkdir(dirname(place), { recursive: true });
+  await symlink(own, place, "junction");
+  return async () =>
+    assert.equal(await readFile(join(own, "llama-server.exe"), "utf8"), "mine");
+}
 /** Puts files of someone else in a folder. */
 async function put(path, names) {
   for (const name of names) {
@@ -270,10 +281,7 @@ test("a reply is on screen soon after the CLI wrote it", async (t) => {
 
 test("an update installs from inside the app", async (t) => {
   await writeFile(join(home, "engine/left_behind.py"), "");
-  // What a link leads to belongs to someone else.
-  const linked = join(folder, "linked");
-  await put(linked, ["mine.txt"]);
-  await symlink(linked, join(home, "engine/linked"), "junction");
+  const untouched = await link();
   const latest = JSON.parse(
       await readFile(join(source, newer, "latest.json"), "utf8"),
     ),
@@ -325,7 +333,7 @@ test("an update installs from inside the app", async (t) => {
   // The installer is still deleting the old engine.
   while (/installer/.test(await running())) await sleep(500);
   assert.ok(has("engine/worker.py") && !has("engine/left_behind.py"));
-  assert.ok(!has("engine/linked") && existsSync(join(linked, "mine.txt")));
+  await untouched();
   assert.deepEqual((await readdir(home)).sort(), [
     "engine",
     "synapse.exe",
@@ -393,12 +401,12 @@ test("an update that cannot finish leaves the old version working", async () => 
     [
       "-NoProfile",
       "-Command",
-      "$f = [IO.File]::Open($env:NAME, 'Open', 'Read', 'Read'); 'open'; Start-Sleep 60",
+      "$f = [IO.File]::Open($env:NAME, 'Open', 'Read', 'Read'); 'open'; Start-Sleep 120",
     ],
     { env: { ...process.env, NAME: join(home, "engine/worker.py") } },
   );
   await new Promise((r) => lock.stdout.once("data", r));
-  assert.equal(await install(newer), 2);
+  await refused(home, [], setup(newer), uninstall);
   lock.kill();
   assert.ok(!has("synapse.old"), (await readdir(home)).join(", "));
   // The next try has to find the old version again. Its new program is in place, but
@@ -418,7 +426,9 @@ test("an update that cannot finish leaves the old version working", async () => 
   assert.ok(!has(note));
   // The same if the next installer uninstalls first.
   await interrupt();
+  const untouched = await link();
   await uninstallFirst();
+  await untouched();
   assert.ok(!has("synapse.exe") && has("synapse.old/synapse.exe"));
   await fail();
   assert.ok(!has(note));
@@ -503,7 +513,9 @@ test("conversations in the engine folder are not deleted", async () => {
 
 test("uninstalling removes everything except your data", async () => {
   await interrupt();
+  const untouched = await link();
   await uninstall("/DELETEAPPDATA");
+  await untouched();
   assert.deepEqual(await readdir(home), ["synapse.json"]);
   // A data folder in another place stays, even if the application data is to go.
   assert.ok(existsSync(join(data, "synapse.sqlite")));

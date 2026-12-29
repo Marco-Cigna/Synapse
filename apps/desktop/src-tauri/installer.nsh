@@ -1,27 +1,34 @@
 ; The engine folder is replaced as a whole, so that no file of another version stays in it.
 ; The old version waits in synapse.old until the new one is complete. After an interruption
 ; the next installer finds it there.
+; The uninstaller first moves the engine there too. Windows refuses that while a file is open,
+; so everything goes or nothing. Only a program that still runs can stay behind. Tauri's
+; uninstaller deletes the files one by one and would reach through a link. After the move it
+; finds none.
 
 !define PROGRAM "$INSTDIR\synapse.exe"
 !define ENGINE "$INSTDIR\engine"
 !define OLD "$INSTDIR\synapse.old"
+!define UNUSED "${OLD}\unused"
 
-; File names such as engine and what Windows lists do not prove whose files these are. The mark
-; does, or the note while an installation is unfinished. Later versions look for both names
-; and for the text of the note, so none of them may change.
+; File names such as engine and what Windows lists do not prove whose files these are. The first
+; line of the mark does, or the note while something is unfinished. Later versions look for
+; both, so none of these names and texts may change. $R2 is the folder of the note.
 !define MARK "engine\updates-replace-this-folder.txt"
-!define MARK_TEXT "The installer of ${PRODUCTNAME} made this folder. Updates replace it and uninstalling deletes it, so keep your own files somewhere else.$\r$\nLeave this file here. It tells the installer that the folder is its own.$\r$\n"
-!define NOTE "$INSTDIR\unfinished-installation.txt"
-!define NOTE_TEXT "The installation of ${PRODUCTNAME} in $INSTDIR was interrupted. Start the installer again."
+!define MARK_TEXT "The installer of ${PRODUCTNAME} made this folder. Updates replace it and uninstalling deletes it, so keep your own files somewhere else.$\r$\n"
+!define MARK_HINT "Leave this file here. It tells the installer that the folder is its own.$\r$\n"
+!define NOTE "unfinished-installation.txt"
+!define NOTE_TEXT "Installing, updating or removing ${PRODUCTNAME} in $R2 was interrupted. Start the installer or the uninstaller again."
+!define IN_USE "A program still uses ${ENGINE}. Close ${PRODUCTNAME}, its tests and every window that shows this folder, then start this again."
+!define OLD_STAYS "${OLD} could not be deleted. Close programs that use it or move it away, then start this again."
 
 AllowSkipFiles off
 Var Old
 Var Ours
-Var Noted
 Var Listed
 
 !define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your Windows account. It needs no administrator rights.$\r$\n$\r$\nPython and llama.cpp are included. Models and the Codex, Claude Code and Antigravity CLIs are not. ${PRODUCTNAME} uses the ones on your PC.$\r$\n$\r$\nClick Next to continue."
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes ${PRODUCTNAME} and keeps your data. If you select the box, everything ${PRODUCTNAME} saved goes too: conversations, project details, settings and worktrees. Your project folders stay, and so does a data folder that you keep elsewhere."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes ${PRODUCTNAME} and keeps your data. If you select the box, everything ${PRODUCTNAME} saved goes too: conversations, project details, settings and worktrees. Your project folders stay, and so does a data folder outside ${PRODUCTNAME}'s own folders."
 
 ; Replacing in place is selected first, because it keeps the old version until the new one is
 ; complete. For the same version, the second option uninstalls it. No other installer can
@@ -102,16 +109,21 @@ Var Listed
   !insertmacro Remove "${OLD}\synapse.exe"
   ${IfNot} ${FileExists} "${OLD}\synapse.exe"
     !insertmacro Remove "${OLD}\engine"
+    !insertmacro Remove "${UNUSED}"
     RMDir "${OLD}"
   ${EndIf}
 !macroend
 
-!macro StopInstall reason
+!macro Say text
   ${If} ${Silent}
-    !insertmacro WriteErrorToConsole "${reason}$\n"
+    !insertmacro WriteErrorToConsole "${text}$\n"
   ${Else}
-    MessageBox MB_ICONSTOP "${reason}"
+    MessageBox MB_ICONSTOP "${text}"
   ${EndIf}
+!macroend
+
+!macro Stop reason
+  !insertmacro Say "${reason}"
   SetErrorLevel 2
   Abort "${reason}"
 !macroend
@@ -123,58 +135,127 @@ Var Listed
   Pop $R0
   ${If} $R1 = 0
   ${OrIf} $R0 = 183
-    !insertmacro StopInstall "${PRODUCTNAME} is already being installed or removed. Finish that first."
+    !insertmacro Stop "${PRODUCTNAME} is already being installed or removed. Finish that first."
   ${EndIf}
 !macroend
 
-; Whether the files in this folder are Synapse's. $Listed is the folder where Windows lists it,
-; if it is still there.
+; Links and short names lead to the same folder. This puts its own name into $R2.
+!macro RealName folder
+  System::Call 'kernel32::CreateFileW(w "${folder}", i 0, i 7, p 0, i 3, i 0x02000000, p 0) p .R0'
+  System::Call 'kernel32::GetFinalPathNameByHandleW(p R0, w .R2, i ${NSIS_MAX_STRLEN}, i 0) i .R1'
+  System::Call 'kernel32::CloseHandle(p R0)'
+  ${If} $R1 = 0
+    StrCpy $R2 "${folder}"
+  ${Else}
+    StrCpy $R2 $R2 "" 4
+  ${EndIf}
+!macroend
+
+; Sets $R0 to 0 if a folder is not a link.
+!macro IsLink folder
+  System::Call 'kernel32::GetFileAttributesW(w "${folder}") i .R0'
+  IntOp $R0 $R0 & 0x400
+!macroend
+
+; Sets the variable to "mark" or "note" if the files in the folder are Synapse's.
+!macro Proof folder variable
+  !insertmacro RealName "${folder}"
+  StrCpy ${variable} ""
+  StrCpy $R0 ""
+  FileOpen $R1 "${folder}\${MARK}" r
+  FileRead $R1 $R0
+  FileClose $R1
+  ${If} $R0 == "${MARK_TEXT}"
+    StrCpy ${variable} "mark"
+  ${EndIf}
+  StrCpy $R0 ""
+  FileOpen $R1 "${folder}\${NOTE}" r
+  FileReadUTF16LE $R1 $R0
+  FileClose $R1
+  ${If} $R0 == "${NOTE_TEXT}"
+    StrCpy ${variable} "note"
+  ${EndIf}
+!macroend
+
+; $Ours is the proof for this folder. $Listed is where Windows lists Synapse, if it is there.
 !macro FindOurs
+  !insertmacro Proof $INSTDIR $Ours
+  StrCpy $R4 $R2
   ReadRegStr $Listed SHCTX "${UNINSTKEY}" "InstallLocation"
   StrCpy $Listed $Listed -1 1
-  ${If} $Listed != $INSTDIR
-  ${AndIfNot} ${FileExists} "$Listed\${MARK}"
-    StrCpy $Listed ""
-  ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\${MARK}"
-    StrCpy $Ours "yes"
-  ${EndIf}
-  ${If} ${FileExists} "${NOTE}"
-    FileOpen $R1 "${NOTE}" r
-    FileReadUTF16LE $R1 $R0
-    FileClose $R1
-    ${If} $R0 == "${NOTE_TEXT}"
-      StrCpy $Ours "yes"
-      StrCpy $Noted "yes"
+  ${If} $Listed != ""
+  ${AndIf} $Listed != $INSTDIR
+    !insertmacro Proof $Listed $R3
+    ${If} $R2 == $R4
+      StrCpy $Listed $INSTDIR
+    ${ElseIf} $R3 == ""
+      StrCpy $Listed ""
     ${EndIf}
-  ${EndIf}
-!macroend
-
-; The engine refuses to keep its data in its own folder. This finds what was put there anyway.
-!macro KeepData
-  System::Call 'dbghelp::SearchTreeForFileW(w "${ENGINE}", w "synapse.sqlite", w .R1) i .R0'
-  ${If} $R0 = 1
-    !insertmacro StopInstall "This would delete your conversations in $R1. Move them out of ${ENGINE} first."
   ${EndIf}
 !macroend
 
 !macro Refuse path
   ${If} ${FileExists} "${path}"
-    !insertmacro StopInstall "${path} already exists and may belong to something else. Move it away or choose another folder."
+    !ifdef __UNINSTALL__
+      !insertmacro Stop "Nothing was removed, because ${path} may belong to something else. Move it away, then start this again."
+    !else
+      !insertmacro Stop "${path} already exists and may belong to something else. Move it away or choose another folder."
+    !endif
   ${EndIf}
+!macroend
+
+; Only a note says that synapse.old is the installer's own. It never puts a link there.
+!macro RefuseLeftovers
+  !insertmacro IsLink "${OLD}"
+  ${If} $Ours != "note"
+  ${OrIf} $R0 <> 0
+    !insertmacro Refuse "${OLD}"
+  ${EndIf}
+  ${If} $Ours != "note"
+    !insertmacro Refuse "$INSTDIR\${NOTE}"
+  ${EndIf}
+!macroend
+
+; The engine refuses to keep its data in these folders. This finds what was put there anyway.
+!macro KeepData folder
+  System::Call 'dbghelp::SearchTreeForFileW(w "${folder}", w "synapse.sqlite", w .R1) i .R0'
+  ${If} $R0 = 1
+    !insertmacro Stop "This would delete your conversations in $R1. Move them out of ${folder} first."
+  ${EndIf}
+!macroend
+
+!macro WriteNote
+  !insertmacro RealName $INSTDIR
+  ClearErrors
+  FileOpen $R1 "$INSTDIR\${NOTE}" w
+  FileWriteUTF16LE /BOM $R1 "${NOTE_TEXT}"
+  System::Call 'kernel32::FlushFileBuffers(p R1)'
+  FileClose $R1
+!macroend
+
+!macro MoveEngine to
+  StrCpy $R0 0
+  ${Do}
+    Rename "${ENGINE}" "${to}"
+    ${IfNot} ${FileExists} "${ENGINE}"
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+    IntOp $R0 $R0 + 1
+  ${LoopUntil} $R0 > 20
 !macroend
 
 !macro FinishCleanup
   !insertmacro RemoveOld
   ${IfNot} ${FileExists} "${OLD}"
-    Delete "${NOTE}"
+    Delete "$INSTDIR\${NOTE}"
   ${EndIf}
 !macroend
 
 !macro KeepOld
   !insertmacro RemoveOld
   ${If} ${FileExists} "${OLD}"
-    !insertmacro StopInstall "Close programs using ${OLD}, then start the installer again."
+    !insertmacro Stop "${OLD_STAYS}"
   ${EndIf}
   CreateDirectory "${OLD}"
   ClearErrors
@@ -182,22 +263,15 @@ Var Listed
   ${If} ${Errors}
     StrCpy $R1 "The old version could not be copied. Check that the disk has room, then start this again."
   ${Else}
-    StrCpy $R1 "${PRODUCTNAME} is still in use. Close it and its running tests, then start this again."
-    StrCpy $R0 0
-    ${Do}
-      ClearErrors
-      Rename "${ENGINE}" "${OLD}\engine"
-      ${IfNot} ${Errors}
-        StrCpy $Old "kept"
-        ${ExitDo}
-      ${EndIf}
-      Sleep 500
-      IntOp $R0 $R0 + 1
-    ${LoopUntil} $R0 > 20
+    StrCpy $R1 "${IN_USE}"
+    !insertmacro MoveEngine "${OLD}\engine"
+    ${IfNot} ${FileExists} "${ENGINE}"
+      StrCpy $Old "kept"
+    ${EndIf}
   ${EndIf}
   ${If} $Old != "kept"
     !insertmacro FinishCleanup
-    !insertmacro StopInstall $R1
+    !insertmacro Stop $R1
   ${EndIf}
 !macroend
 
@@ -206,29 +280,24 @@ Var Listed
     !insertmacro OneAtATime
   ${EndIf}
   !insertmacro FindOurs
-  ${If} $Noted != "yes"
-    !insertmacro Refuse "${NOTE}"
-    !insertmacro Refuse "${OLD}"
-  ${EndIf}
-  ${If} $Ours != "yes"
+  !insertmacro RefuseLeftovers
+  ${If} $Ours == ""
     !insertmacro Refuse "${PROGRAM}"
     !insertmacro Refuse "${ENGINE}"
     !insertmacro Refuse "$INSTDIR\uninstall.exe"
   ${EndIf}
   ${If} $Listed != ""
   ${AndIf} $Listed != $INSTDIR
-    !insertmacro StopInstall "${PRODUCTNAME} is already installed in $Listed. Install it there, or uninstall it first."
+    !insertmacro Stop "${PRODUCTNAME} is already installed in $Listed. Install it there, or uninstall it first."
   ${EndIf}
-  !insertmacro KeepData
+  !insertmacro KeepData "${ENGINE}"
+  !insertmacro KeepData "${OLD}"
   !insertmacro CheckIfAppIsRunning "${PROGRAM}" "${PRODUCTNAME}"
-  ${If} $Noted != "yes"
-    ClearErrors
-    FileOpen $R1 "${NOTE}" w
-    FileWriteUTF16LE /BOM $R1 "${NOTE_TEXT}"
-    System::Call 'kernel32::FlushFileBuffers(p R1)'
-    FileClose $R1
+  ${If} $Ours != "note"
+    !insertmacro WriteNote
     ${If} ${Errors}
-      !insertmacro StopInstall "Cannot write the installation note in $INSTDIR."
+      Delete "$INSTDIR\${NOTE}"
+      !insertmacro Stop "Cannot write the installation note in $INSTDIR."
     ${EndIf}
   ${EndIf}
   ${If} ${FileExists} "${OLD}\synapse.exe"
@@ -242,15 +311,15 @@ Var Listed
   ${EndIf}
   !insertmacro Remove "${ENGINE}"
   ${If} ${FileExists} "${ENGINE}"
-    !insertmacro StopInstall "Another program is using ${ENGINE}. Close it, then start this again."
+    !insertmacro Stop "Another program is using ${ENGINE}. Close it, then start this again."
   ${EndIf}
   CreateDirectory "${ENGINE}"
   ClearErrors
   FileOpen $R1 "$INSTDIR\${MARK}" w
-  FileWrite $R1 "${MARK_TEXT}"
+  FileWrite $R1 "${MARK_TEXT}${MARK_HINT}"
   FileClose $R1
   ${If} ${Errors}
-    !insertmacro StopInstall "Cannot write in ${ENGINE}."
+    !insertmacro Stop "Cannot write in ${ENGINE}."
   ${EndIf}
   ; Showing the name of every file takes as long as copying them.
   DetailPrint "Copying files"
@@ -295,7 +364,7 @@ Function .onInstFailed
     ${IfNot} ${FileExists} "${ENGINE}"
       Delete "${PROGRAM}"
       ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
-        Delete "${NOTE}"
+        !insertmacro FinishCleanup
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -307,7 +376,7 @@ FunctionEnd
 !macro RemoveData path
   !insertmacro Remove "${path}"
   ${If} ${FileExists} "${path}"
-    !insertmacro StopInstall "Not everything in ${path} could be deleted. Close programs that use it, then start this again. Or leave the box empty and delete that folder yourself."
+    StrCpy $R1 "Not everything in ${path} could be deleted. Close programs that use it, then start this again. Or leave the box empty and delete that folder yourself."
   ${EndIf}
 !macroend
 
@@ -319,34 +388,68 @@ FunctionEnd
   !insertmacro FindOurs
   ${If} $Listed != ""
   ${AndIf} $Listed != $INSTDIR
-    !insertmacro StopInstall "Nothing was removed. ${PRODUCTNAME} is installed in $Listed, and this is only a copy of it. Delete $INSTDIR yourself if you no longer need it."
+    !insertmacro Stop "Nothing was removed. ${PRODUCTNAME} is installed in $Listed, and this is only a copy of it. Delete $INSTDIR yourself if you no longer need it."
   ${EndIf}
-  ; A missing engine folder must not keep anyone from uninstalling.
-  ${If} $Ours != "yes"
-    ${If} $Listed != $INSTDIR
-    ${OrIf} ${FileExists} "${ENGINE}"
-      !insertmacro StopInstall "Nothing was removed, because the files in $INSTDIR may belong to something else. Delete them yourself if you no longer need them."
+  ${If} $Ours == ""
+    ; A missing engine folder must not keep anyone from uninstalling.
+    ${If} $Listed == $INSTDIR
+      !insertmacro Refuse "${ENGINE}"
+    ${Else}
+      !insertmacro Stop "Nothing was removed, because the files in $INSTDIR may belong to something else. Delete them yourself if you no longer need them."
     ${EndIf}
   ${EndIf}
-  !insertmacro KeepData
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-    !insertmacro CheckIfAppIsRunning "${PROGRAM}" "${PRODUCTNAME}"
-    !insertmacro RemoveData "$LOCALAPPDATA\${BUNDLEID}"
-    !insertmacro RemoveData "$APPDATA\${BUNDLEID}"
+  !insertmacro RefuseLeftovers
+  !insertmacro KeepData "${ENGINE}"
+  !insertmacro KeepData "${OLD}"
+  !insertmacro CheckIfAppIsRunning "${PROGRAM}" "${PRODUCTNAME}"
+  ${If} ${FileExists} "${ENGINE}"
+    ${If} $Ours != "note"
+      !insertmacro WriteNote
+    ${EndIf}
+    CreateDirectory "${OLD}"
+    !insertmacro Remove "${UNUSED}"
+    StrCpy $R1 "${OLD_STAYS}"
+    ${IfNot} ${FileExists} "${UNUSED}"
+      StrCpy $R1 "${IN_USE}"
+      !insertmacro MoveEngine "${UNUSED}"
+    ${EndIf}
   ${EndIf}
+  ${IfNot} ${FileExists} "${ENGINE}"
+    StrCpy $R1 ""
+    ${If} $DeleteAppDataCheckboxState = 1
+    ${AndIf} $UpdateMode <> 1
+      !insertmacro RemoveData "$LOCALAPPDATA\${BUNDLEID}"
+      !insertmacro RemoveData "$APPDATA\${BUNDLEID}"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R1 != ""
+    ; The engine goes back, so the program still works.
+    Rename "${UNUSED}" "${ENGINE}"
+    ${If} $Ours != "note"
+      RMDir "${OLD}"
+      ${IfNot} ${FileExists} "${OLD}"
+        Delete "$INSTDIR\${NOTE}"
+      ${EndIf}
+    ${EndIf}
+    !insertmacro Stop $R1
+  ${EndIf}
+  ; This takes the longest. Windows still lists the program, so it can be repeated.
+  DetailPrint "Deleting files"
+  SetDetailsPrint none
+  !insertmacro Remove "${UNUSED}"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  !insertmacro Remove "${ENGINE}"
-  ${If} $Noted == "yes"
-    ; An installer that is about to replace this version runs the uninstaller in its folder.
-    ; After an interrupted update, the only complete version is then in synapse.old.
-    ${If} $EXEDIR != $INSTDIR
-    ${OrIfNot} ${FileExists} "${OLD}\synapse.exe"
-    ${OrIfNot} ${FileExists} "${OLD}\engine\worker.py"
-      !insertmacro FinishCleanup
+  ; An installer that is about to replace this version runs the uninstaller in its folder.
+  ; After an interrupted update, the only complete version is then in synapse.old.
+  ${If} $EXEDIR != $INSTDIR
+  ${OrIfNot} ${FileExists} "${OLD}\synapse.exe"
+  ${OrIfNot} ${FileExists} "${OLD}\engine\worker.py"
+    !insertmacro FinishCleanup
+    ${If} ${FileExists} "${OLD}"
+      !insertmacro Say "${PRODUCTNAME} is removed, but Windows could not delete everything in ${OLD}. Delete that folder yourself."
     ${EndIf}
   ${EndIf}
   RMDir "$INSTDIR"
+  SetDetailsPrint both
 !macroend
