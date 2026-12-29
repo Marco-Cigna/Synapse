@@ -51,9 +51,10 @@ The [README](../README.md#with-the-installer) says so to everyone who downloads 
 **Change the build** once it is accepted. Windows then names SignPath Foundation as the publisher. The signing happens on its servers, through [an action](https://docs.signpath.io/trusted-build-systems/github) that sends an uploaded artifact and returns the signed one. [release.yml](../.github/workflows/release.yml) and [package.py](../tools/package.py) need these steps in this order:
 
 1. Compile `synapse.exe` and have it signed. Today, `package.py` compiles and packs in one go. SignPath cannot reach the program afterwards, because NSIS installers are not among [the packages that it can open](https://docs.signpath.io/artifact-configuration/reference).
-2. Pack the installer without compiling again and have it signed. The uninstaller is made in this step and needs a signature too.
-3. Run **Sign the update** on exactly the file that came back, because the update signature covers the finished file.
-4. Check the Windows signatures of the program, the installer and the uninstaller.
+2. Pack the installer twice, without compiling again. NSIS makes the uninstaller during this step and seals it into the installer, so nobody can sign it afterwards. Tauri's `signCommand` runs in between. In the first run, let it copy the uninstaller out, and have that copy signed. In the second run, let it put the signed file in place. The command also gets every other program and library, and has to leave those alone. This order works with a test certificate.
+3. Have the installer of the second run signed.
+4. Run **Sign the update** on exactly the file that came back, because the update signature covers the finished file.
+5. Check the Windows signatures of the program, the installer and the uninstaller that it installs.
 
 SignPath signs only Synapse's own programs. Python and llama.cpp stay as they are, so Smart App Control can still block those.
 
@@ -69,7 +70,7 @@ The Microsoft Store is another [free way](https://learn.microsoft.com/en-us/wind
    .venv\Scripts\python tools\rehearse.py
    ```
 
-   The rehearsal builds two versions under another name. It clicks through the installer of the first, updates it from inside the app and by hand, goes back, makes an update fail and uninstalls. It leaves your own Synapse alone and takes about five minutes.
+   The rehearsal builds two versions under another name. It clicks through the installer of the first, updates it from inside the app and by hand, goes back, makes an update fail and uninstalls. It leaves your own Synapse alone and takes about seven minutes.
 3. Merge the branch. Tag the merged commit and push the tag:
 
    ```powershell

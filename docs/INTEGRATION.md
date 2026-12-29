@@ -86,7 +86,7 @@ You sign in inside the CLI, with your own account. Synapse never reads the sign-
 |---|---|
 | Anthropic | [You may sign in](https://code.claude.com/docs/en/legal-and-compliance) to the unmodified Claude Code with your own plan, API key or cloud account. Products that run Claude Code need Anthropic's Commercial Terms unless agreed otherwise. They may not restrict its sign-in methods, offer a Claude login of their own or route requests through a plan on behalf of their users. The page does not say whether an app that starts the copy you installed is such a product. |
 | Google | [Section 6](https://antigravity.google/terms) allows unmodified Antigravity in a third-party interface, for example over the Agent Client Protocol, which Synapse uses. It forbids using Antigravity as a raw model proxy, using its sign-in outside Antigravity and sharing an account. |
-| OpenAI | With OpenAI's models, [Codex offers two ways](https://learn.chatgpt.com/docs/auth) to sign in: with ChatGPT for your plan, or with an API key that is billed by use. For automation, OpenAI recommends the API key. |
+| OpenAI | With OpenAI's models, [Codex offers two ways](https://learn.chatgpt.com/docs/auth) to sign in: with ChatGPT for your plan, or with an API key that is billed by use. For automation such as CI jobs, OpenAI recommends the API key. Members of a ChatGPT Enterprise workspace can also use access tokens for that, if their admin allows it. |
 
 Your own agreement with the provider applies, and terms change. Use your own account and do not share it.
 
