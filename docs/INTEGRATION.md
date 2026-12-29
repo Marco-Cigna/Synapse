@@ -52,7 +52,7 @@ Turn on **Allow local CLIs**, then enable the CLI you want. Turning off **Allow 
 
 Synapse looks for each program on `PATH`, then in the usual per-user install folders. It starts the native `.exe` only, because npm's `.cmd` shims would pass text through the Windows command line.
 
-Each CLI process starts in an empty temporary folder. The CLI receives basic Windows variables plus proxy, certificate and CLI folder settings. API keys in environment variables are left out.
+Each CLI process starts in an empty temporary folder. The CLI receives basic Windows variables plus proxy, certificate and CLI folder settings. API keys in environment variables are left out, so store a key in the CLI itself. Claude Code has to be signed in to Anthropic, with a plan or with API billing. Its restricted mode ignores the settings that lead to Amazon Bedrock and other cloud providers.
 
 **Local CLI** means Synapse starts the command-line tool installed on your PC. Its provider processes the prompt remotely. **Send** and **Run task** pass the message or task brief directly to the enabled CLI without a confirmation dialog. To include earlier replies and compacted notes, select **Include earlier turns** below the draft for that message.
 
@@ -76,17 +76,17 @@ This removes the CLI's own startup from the wait, not the time its provider take
 
 Synapse keeps at most one idle CLI. Starting a warm CLI for another project, conversation or provider replaces it. **Workspace defaults & memory → Unload after** sets the idle limit. Saving settings, cancelling a run or closing the app also releases the process. If a CLI exits between turns, the next message starts a new process. If it fails during a turn, check the partial reply before retrying. Synapse never resends a failed prompt automatically.
 
-All three adapters have streamed live replies. For Codex, the token counts were also [compared with OpenAI's daily total](CONTEXT.md#what-each-provider-reports).
+All three adapters have streamed live replies. Their token counts come from the CLIs. [What has been compared](CONTEXT.md#what-each-provider-reports).
 
 ### Using a subscription
 
-You can sign in to a CLI with your own plan or with an API key. You do that in the CLI, and Synapse never reads the sign-in or its tokens. It starts the unmodified program. This is what the providers' pages said in December 2026:
+You sign in inside the CLI, with your own account. Synapse never reads the sign-in or its tokens, and it starts the unmodified program. This is what the providers' pages said in December 2026. It is a summary, not legal advice or an approval by any of them.
 
-| Provider | Position |
+| Provider | What its page says |
 |---|---|
-| Anthropic | [Its terms](https://code.claude.com/docs/en/legal-and-compliance) let you sign in to the unmodified Claude Code with your own plan, also where another product runs it. They ask developers to use API keys, and do not mention apps that start an installed Claude Code. To be certain, use an API key. |
-| Google | Section 6 of the [Antigravity terms](https://antigravity.google/terms) permits running unmodified Antigravity in a third-party interface over the Agent Client Protocol, which is what Synapse does. |
-| OpenAI | We found no rule about apps that start an installed Codex. OpenAI [recommends API keys](https://learn.chatgpt.com/docs/auth) for automated jobs. |
+| Anthropic | [You may sign in](https://code.claude.com/docs/en/legal-and-compliance) to the unmodified Claude Code with your own plan, API key or cloud account. Products that run Claude Code need Anthropic's Commercial Terms unless agreed otherwise. They may not restrict its sign-in methods, offer a Claude login of their own or route requests through a plan on behalf of their users. The page does not say whether an app that starts the copy you installed is such a product. |
+| Google | [Section 6](https://antigravity.google/terms) allows unmodified Antigravity in a third-party interface, for example over the Agent Client Protocol, which Synapse uses. It forbids using Antigravity as a raw model proxy, using its sign-in outside Antigravity and sharing an account. |
+| OpenAI | With OpenAI's models, [Codex offers two ways](https://learn.chatgpt.com/docs/auth) to sign in: with ChatGPT for your plan, or with an API key that is billed by use. For automation, OpenAI recommends the API key. |
 
 Your own agreement with the provider applies, and terms change. Use your own account and do not share it.
 

@@ -19,7 +19,7 @@ Synapse runs on Windows. The [changelog](CHANGELOG.md) lists what is new, and th
 
 ## Install
 
-You need 64-bit Windows 11 or 10. To review patches, you also need [Git](https://git-scm.com/download/win) and whatever your project's tests use.
+You need 64-bit Windows 11 or 10 on an Intel or AMD processor. With a current graphics driver, models run on the graphics card. To review patches, you also need [Git](https://git-scm.com/download/win) and whatever your project's tests use.
 
 ### With the installer
 
@@ -27,7 +27,7 @@ The first installer has not been published yet. Until then, install [from source
 
 Download the file that ends in `-setup.exe` from the [releases page](https://github.com/Marco-Cigna/Synapse/releases) and open it. It brings Python and llama.cpp for NVIDIA, AMD and Intel graphics, so only a model is missing. It installs for your Windows account and needs no administrator. If your PC lacks Microsoft WebView2, which Windows 11 includes, the installer downloads it.
 
-The installer has no Windows signature yet. Windows therefore shows **Windows protected your PC**. Select **More info**, then **Run anyway**. Where [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions) is on, Windows blocks Synapse.
+The installer has no Windows signature yet, so make sure that it comes from the page above. Windows may then show **Windows protected your PC**. Select **More info**, then **Run anyway**. Where [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions) is on, Windows 11 blocks unsigned programs that Microsoft does not know, and it allows no exception for a single one.
 
 ### From source
 
@@ -38,9 +38,11 @@ You need the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/w
 - [Rust](https://rustup.rs) 1.92 or later, with the Visual Studio C++ build tools
 - [Python 3.12](https://www.python.org/downloads/), 64-bit, with the `py` launcher
 
-In PowerShell, inside a clone of this repository:
+In PowerShell:
 
 ```powershell
+git clone https://github.com/Marco-Cigna/Synapse
+cd Synapse
 powershell -ExecutionPolicy Bypass -File tools\install.ps1 -GetRuntime
 ```
 

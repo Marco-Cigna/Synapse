@@ -9,7 +9,7 @@ Two signatures are involved. One does not replace the other.
 | Signature | Checked by | Without it |
 |---|---|---|
 | Update signature, made with a key that you create | Synapse, before it installs an update | Installed copies cannot update themselves |
-| [Windows signature](#windows-signature), made with a certificate | Windows, when someone opens the installer | Windows warns about an unknown publisher. Where Smart App Control is on, it blocks Synapse. |
+| [Windows signature](#windows-signature), made with a certificate | Windows, when someone opens the installer | Windows can warn about an unknown publisher, and Smart App Control can block Synapse |
 
 ## Before the first release
 
@@ -35,21 +35,27 @@ If you lose the key, installed copies refuse every later version, and everyone h
 
 Synapse uses free signing only. The first release has no Windows signature, because [SignPath Foundation](https://signpath.org/terms), which signs open-source projects for free, only accepts projects that are already released in the form that it should sign. Until it signs Synapse:
 
-- Windows shows **Windows protected your PC**. People have to select **More info** and then **Run anyway**. This comes back [with every version](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation), because a file without a signature starts without a reputation.
-- Where [Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview) is on, Windows blocks Synapse.
+- Windows can show **Windows protected your PC**. People then have to select **More info** and **Run anyway**, unless a policy of their organisation prevents it. This starts again [with every version](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation), because an unsigned file has no reputation at first.
+- [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions) blocks an unsigned program that Microsoft does not know. It allows no exception for a single app.
 
-The [README](../README.md#with-the-installer) says so to everyone who downloads it. After the first release, [apply](https://signpath.org/apply). SignPath decides which projects it accepts and expects:
+The [README](../README.md#with-the-installer) says so to everyone who downloads it.
 
-- an open-source licence for everything in the installer except system libraries. Ask whether the Visual C++ files that llama.cpp needs count as such.
-- two-factor sign-in on GitHub and SignPath for everyone who takes part, and your approval of each release.
-- a **Code signing policy** on the README and the releases page with its own wording, the people who review and approve, and what Synapse sends over the internet. Add it when the project is accepted, not before.
+**Apply** after the first release, [on this page](https://signpath.org/apply). SignPath decides which projects it accepts. [Its terms](https://signpath.org/terms) are what counts. They ask for this, among other things:
 
-Windows then names SignPath Foundation as the publisher. The signing happens on its servers. [Its step](https://docs.signpath.io/trusted-build-systems/github) in [release.yml](../.github/workflows/release.yml) sends an uploaded artifact and fetches the signed one:
+- An OSI-approved licence for every part except system libraries. Ask first whether the Visual C++ files that llama.cpp needs count as such.
+- A project that is maintained, documented and has some reputation.
+- Two-factor sign-in for everyone who takes part, a review of every outside change and a manual approval of each release.
+- Builds that can be traced to their source, with the project's name and the same version in every signed file.
+- A **Code signing policy** on the README and the releases page. It has SignPath's own wording, the authors, reviewers and approvers, and a privacy statement that also covers parts such as WebView2 and the CLIs. Add it when the project is accepted, not before.
 
-- For the installer, put it before **Sign the update**, because the update signature covers the finished file.
-- `synapse.exe` needs its own step before the installer is built. NSIS installers are not among [the packages that SignPath can open](https://docs.signpath.io/artifact-configuration/reference).
+**Change the build** once it is accepted. Windows then names SignPath Foundation as the publisher. The signing happens on its servers, through [an action](https://docs.signpath.io/trusted-build-systems/github) that sends an uploaded artifact and returns the signed one. [release.yml](../.github/workflows/release.yml) and [package.py](../tools/package.py) need these steps in this order:
 
-SignPath signs only Synapse's own programs. Python and llama.cpp stay as they are, so Smart App Control may still block those.
+1. Compile `synapse.exe` and have it signed. Today, `package.py` compiles and packs in one go. SignPath cannot reach the program afterwards, because NSIS installers are not among [the packages that it can open](https://docs.signpath.io/artifact-configuration/reference).
+2. Pack the installer without compiling again and have it signed. The uninstaller is made in this step and needs a signature too.
+3. Run **Sign the update** on exactly the file that came back, because the update signature covers the finished file.
+4. Check the Windows signatures of the program, the installer and the uninstaller.
+
+SignPath signs only Synapse's own programs. Python and llama.cpp stay as they are, so Smart App Control can still block those.
 
 The Microsoft Store is another [free way](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options). It signs the package itself, but Synapse would first need an MSIX package.
 
