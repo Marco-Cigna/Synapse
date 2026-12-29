@@ -19,13 +19,21 @@ ENGINE = Path(__file__).resolve().parent
 
 
 def storage(chosen):
-    """The data folder. It cannot be in the engine's own, which every update replaces."""
-    path = Path(os.path.abspath(chosen))
-    if any(x.resolve().is_relative_to(ENGINE) for x in (path, *path.parents)):
-        raise ValueError(
-            f"Your data cannot be in {path}, because updates replace the engine folder."
-            ' Move it to another folder and change "data" in synapse.json.'
-        )
+    """The data folder. It cannot be in engine or synapse.old, which updates delete."""
+    path, installed = Path(os.path.abspath(chosen)), ENGINE.parent
+    reserved = ENGINE.name.lower(), "synapse.old"
+    # A link anywhere on the way can lead there, or away from there.
+    for way in (*reversed(path.parents), path):
+        found = os.path.exists(way)
+        real = way.resolve() if found else way
+        for folder in (way, real, *real.parents):
+            if folder.name.lower() in reserved and folder.parent.samefile(installed):
+                raise ValueError(
+                    f"Your data cannot be in {path}, because updates delete {folder}."
+                    ' Move it to another folder and change "data" in synapse.json.'
+                )
+        if not found:
+            break
     return Path(chosen)
 
 

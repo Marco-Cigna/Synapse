@@ -142,26 +142,44 @@ class VersionTests(StoreTests):
             self.assertEqual(run.returncode, 1)
             self.assertIn(reason, run.stderr.strip().splitlines()[-1])
 
-    def test_an_update_never_replaces_the_folder_with_the_data(self):
+    def test_an_update_never_deletes_the_folder_with_the_data(self):
         engine, elsewhere = self.root / "engine", self.root / "elsewhere"
-        engine.mkdir()
-        elsewhere.mkdir()
-        _winapi.CreateJunction(str(engine), str(self.root / "to-engine"))
-        _winapi.CreateJunction(str(elsewhere), str(engine / "to-elsewhere"))
+        for folder in (engine / "deep", elsewhere / "engine"):
+            folder.mkdir(parents=True)
+        for link, target in (
+            (self.root / "to-engine", engine),
+            (self.root / "to-deep", engine / "deep"),
+            (engine / "to-elsewhere", elsewhere),
+        ):
+            _winapi.CreateJunction(str(target), str(link))
+        before = sorted(self.root.rglob("*"))
         with patch.object(profiles, "ENGINE", engine.resolve()):
             for folder in (
                 engine,
                 engine / "data",
                 str(engine).upper() + "/data",
+                rf"\\?\{engine}\data",
+                rf"\\.\{engine}\data",
                 elsewhere / "../engine/data",
                 self.root / "to-engine/data",
+                self.root / "to-deep/data",
                 engine / "to-elsewhere",
+                self.root / "synapse.old",
+                self.root / "Synapse.OLD/engine/data",
             ):
-                with self.assertRaisesRegex(ValueError, "updates replace"):
+                with (
+                    self.subTest(folder),
+                    self.assertRaisesRegex(ValueError, "updates delete"),
+                ):
                     profiles.storage(folder)
-            for folder in (self.root, elsewhere, self.root / "engine-data"):
+            for folder in (
+                self.root,
+                self.root / "engine-data",
+                elsewhere / "engine/data",
+                elsewhere / "synapse.old",
+            ):
                 self.assertEqual(profiles.storage(folder), folder)
-        self.assertEqual([x.name for x in engine.iterdir()], ["to-elsewhere"])
+        self.assertEqual(sorted(self.root.rglob("*")), before)
 
     def test_settings_from_a_newer_synapse_open_but_cannot_be_saved(self):
         db = self.open()
