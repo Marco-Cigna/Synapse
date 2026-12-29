@@ -100,6 +100,6 @@ Publish a fixed version with a higher number. Deleting the release only stops ne
 | Interface packages and Rust crates | `package-lock.json` and `Cargo.lock` |
 | Visual C++ runtime files for llama.cpp | The Visual Studio build tools on the PC that builds |
 
-To update Python or llama.cpp, change the address and checksum in `downloads.json`. The build stops if a program needs a library that a clean Windows does not have, or if a [licence text](../tools/licences) is missing.
+To update Python or llama.cpp, change the address and checksum in `downloads.json`. The build stops if a program needs a library that a clean Windows does not have, if a [licence text](../tools/licences) is missing or if a path is too long for Windows.
 
 The installer's pages come from Tauri. [installer.english.nsh](../apps/desktop/src-tauri/installer.english.nsh) replaces all of their texts, so after an update of Tauri, add the ones that are new.

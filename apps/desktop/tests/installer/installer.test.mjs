@@ -217,8 +217,8 @@ const kept = () =>
 
 before(async () => {
   folder = await mkdtemp(join(tmpdir(), "synapse-install-"));
-  // Many accounts have a space or an accent in their name.
-  home = join(folder, "Zoë's PC", "Synapse");
+  // Many accounts have a space or an accent in their name. The path is as long as allowed.
+  home = join(folder, "Zoë's PC ".padEnd(81 - folder.length, "x"), "Synapse");
   data = join(folder, "data");
   env = {
     ...{ SystemRoot, SystemDrive, USERPROFILE },
@@ -252,6 +252,9 @@ after(async () => {
 });
 
 test("a new PC needs nothing but the installer", async () => {
+  // With one character more, Windows could not delete every file after an update.
+  assert.equal(await install(older, `${home}x`), 2);
+  assert.ok(!existsSync(`${home}x`));
   await click(older, welcome, place, complete);
   await writeFile(
     join(home, "synapse.json"),

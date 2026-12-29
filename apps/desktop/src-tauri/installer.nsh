@@ -11,6 +11,10 @@
 !define OLD "$INSTDIR\synapse.old"
 !define UNUSED "${OLD}\unused"
 
+; Windows stops at 260 characters. Every path in the engine has to fit, also in synapse.old.
+; package.py checks that it does.
+!define FOLDER_LIMIT 90
+
 ; File names such as engine and what Windows lists do not prove whose files these are. The first
 ; line of the mark does, or the note while something is unfinished. Later versions look for
 ; both, so none of these names and texts may change. $R2 is the folder of the note.
@@ -290,6 +294,10 @@ Var Link
 !macro NSIS_HOOK_PREINSTALL
   ${If} ${Silent}
     !insertmacro OneAtATime
+  ${EndIf}
+  StrLen $R0 $INSTDIR
+  ${If} $R0 > ${FOLDER_LIMIT}
+    !insertmacro Stop "The path $INSTDIR is too long. Choose a folder with at most ${FOLDER_LIMIT} characters in its path."
   ${EndIf}
   !insertmacro FindOurs
   !insertmacro RefuseLeftovers

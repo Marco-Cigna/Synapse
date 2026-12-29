@@ -9,6 +9,7 @@ may need a library that a clean Windows PC lacks. docs/RELEASING.md explains the
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -158,6 +159,18 @@ def check_private(files, folders):
             raise SystemExit(f"{file} contains a folder name of this PC.")
 
 
+def check_paths(files):
+    """Windows allows 259 characters, also where the installer keeps the old version."""
+    hooks = (APP / "src-tauri/installer.nsh").read_text("utf8")
+    limit = int(re.search(r"!define FOLDER_LIMIT (\d+)", hooks)[1])
+    room = 259 - limit - len("/synapse.old/unused/")
+    for file in files:
+        if len(name := str(file.relative_to(STAGE))) > room:
+            raise SystemExit(
+                f"{name} is too long. Lower FOLDER_LIMIT in installer.nsh."
+            )
+
+
 def assemble():
     shutil.rmtree(STAGE, ignore_errors=True)
     STAGE.mkdir(parents=True)
@@ -178,6 +191,7 @@ def assemble():
         if path.suffix.lower() in (".exe", ".dll", ".pyd"):
             check_libraries([path], (path.parent, STAGE / "python"))
     check_private(files, [ROOT])
+    check_paths(files)
     licence = (STAGE / "python/LICENSE.txt").read_text("utf8")
     python = "Python", "PSF-2.0", "https://www.python.org", [licence]
     notices.write(STAGE / "NOTICES.txt", STAGE / "python/Lib/site-packages", [python])
