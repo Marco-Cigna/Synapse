@@ -6,16 +6,48 @@ import json
 import os
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
+import records
 import usage
 from profiles import DATA, Settings, payload
 
 NAME = "synapse.sqlite"
 PREVIOUS = "synapse.previous.sqlite"
 COLLECTIONS = ("threads", "projects", "tasks")
+NEWER = (
+    "Your conversations were saved by a newer version of Synapse, so this version has"
+    " left them as they are. Install the newer version again."
+)
+STOP = (
+    f"{NEWER} To go back without what was saved since, open the data folder, usually"
+    rf" %LOCALAPPDATA%\app.synapse.workspace\data, and replace {NAME} with {PREVIOUS} if"
+    " it is there."
+)
+
+# A row for each message, numbered from 0 without gaps, because notes count the messages
+# they cover. 0.1 ignores the format, but it inserts into workspace at every start. The
+# last trigger is for an older version that was open during the update.
+MESSAGES = (
+    """CREATE TABLE messages(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT NOT NULL, seq INTEGER NOT NULL,
+    payload TEXT NOT NULL, UNIQUE(thread,seq))""",
+    """CREATE TRIGGER move_messages BEFORE UPDATE ON items BEGIN
+    INSERT INTO messages(thread,seq,payload)
+    SELECT old.id,key,value FROM json_each(old.payload,'$.messages') ORDER BY key; END""",
+    """UPDATE items SET payload=json_replace(payload,'$.messages',NULL)
+    WHERE kind='threads' AND json_type(payload,'$.messages')='array'""",
+    "DROP TRIGGER move_messages",
+    """CREATE TRIGGER messages_go_with_items AFTER DELETE ON items
+    WHEN old.kind='threads' BEGIN DELETE FROM messages WHERE thread=old.id; END""",
+    f"""CREATE TRIGGER older_versions_stop_here BEFORE INSERT ON workspace
+    BEGIN SELECT RAISE(ABORT,'{STOP}'); END""",
+    f"""CREATE TRIGGER older_versions_save_nothing BEFORE INSERT ON items
+    WHEN new.kind='threads' AND json_type(new.payload,'$.messages')='array'
+    BEGIN SELECT RAISE(ABORT,'{STOP}'); END""",
+)
 
 # The SQL that brings a database to each version, kept in PRAGMA user_version. Databases
 # from 0.1 have no version and are brought to 100. The hundreds are the format: Synapse
@@ -30,14 +62,27 @@ STEPS = {
         "INSERT OR IGNORE INTO workspace(id,payload) VALUES(1,'{}')",
         *usage.TABLES,
     ),
+    101: records.TABLES,
+    200: MESSAGES,
 }
+compact_json = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
+
+
+class Connection(sqlite3.Connection):
+    last_save = None
+
+
+def connect(folder=DATA):
+    """Another connection to a database that is up to date. Each thread needs its own."""
+    db = sqlite3.connect(folder / NAME, timeout=5, factory=Connection)
+    db.execute("PRAGMA secure_delete=ON")
+    return db
 
 
 def initdb(folder=DATA):
     folder.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(folder / NAME, timeout=5)
+    db = connect(folder)
     try:
-        db.execute("PRAGMA secure_delete=ON")
         upgrade(db)
         if not db.execute("SELECT 1 FROM profiles").fetchone():
             with db:
@@ -61,8 +106,7 @@ def pending(db):
     if version // 100 > max(STEPS) // 100:
         copy = previous(db)
         raise ValueError(
-            "Your conversations were saved by a newer version of Synapse, so this"
-            " version has left them as they are. Install the newer version again."
+            NEWER
             + (
                 f" To go back without what was saved since, replace {NAME} with"
                 f" {PREVIOUS} in {copy.parent}."
@@ -77,16 +121,28 @@ def upgrade(db):
     """Bring the database up to date, in full or not at all."""
     if not pending(db):
         return
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        steps = pending(db)
-        if steps and db.execute("SELECT 1 FROM sqlite_master").fetchone():
-            backup(db)
-        for step in steps:
-            for statement in step:
-                db.execute(statement)
-        if steps:
-            db.execute(f"PRAGMA user_version={max(STEPS)}")
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            steps = pending(db)
+            if steps and db.execute("SELECT 1 FROM sqlite_master").fetchone():
+                backup(db)
+            for step in steps:
+                for statement in step:
+                    db.execute(statement)
+            if steps:
+                db.execute(f"PRAGMA user_version={max(STEPS)}")
+    except sqlite3.OperationalError as e:
+        if getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL:
+            raise
+        file = previous(db).with_name(NAME)
+        # The copy, the journal and the larger file, while old and new text are both in it.
+        room = max(10, 4 * file.stat().st_size // 10**6)
+        raise ValueError(
+            "There is too little disk space to update your conversations, so nothing was"
+            f" changed. Free up to {room:,} MB on the drive of {file.parent}, then open"
+            " Synapse again."
+        ) from e
 
 
 def backup(db):
@@ -105,19 +161,77 @@ def backup(db):
         part.unlink(missing_ok=True)
 
 
+@contextmanager
+def read_snapshot(db):
+    if db.in_transaction:
+        yield
+    else:
+        with db:
+            db.execute("BEGIN")
+            yield
+
+
 def workspace(db):
-    obj = json.loads(
-        db.execute("SELECT payload FROM workspace WHERE id=1").fetchone()[0]
-    )
-    if obj.pop("_layout", None) != 2:
-        return obj
-    data = {
-        (kind, key): payload
-        for kind, key, payload in db.execute("SELECT kind,id,payload FROM items")
-    }
-    for kind in COLLECTIONS:
-        obj[kind] = [json.loads(data[kind, key]) for key in obj[kind]]
+    with read_snapshot(db):
+        obj = json.loads(
+            db.execute("SELECT payload FROM workspace WHERE id=1").fetchone()[0]
+        )
+        if obj.pop("_layout", None) != 2:
+            return obj
+        data = {
+            (kind, key): payload
+            for kind, key, payload in db.execute("SELECT kind,id,payload FROM items")
+        }
+        for kind in COLLECTIONS:
+            obj[kind] = [json.loads(data[kind, key]) for key in obj[kind]]
+        with_messages(db, obj["threads"])
     return obj
+
+
+def with_messages(db, threads):
+    decode = json.JSONDecoder().decode
+    for thread in threads:
+        if "messages" not in thread:
+            continue
+        found = db.execute(
+            "SELECT payload FROM messages WHERE thread=? ORDER BY seq", (thread["id"],)
+        )
+        thread["messages"] = [decode(payload) for (payload,) in found]
+    return threads
+
+
+def snapshot(message):
+    return tuple(
+        (
+            key,
+            type(value),
+            value if type(value) in (str, int, bool) else compact_json(value),
+        )
+        for key, value in message.items()
+    )
+
+
+def save_messages(db, thread, messages, previous=None, current=None):
+    """Write only the messages that differ from the stored ones."""
+    if previous is None:
+        found = db.execute(
+            "SELECT payload FROM messages WHERE thread=? ORDER BY seq", (thread,)
+        )
+        stored, rows = [row for (row,) in found], map(compact_json, messages)
+    else:
+        stored, rows = previous, current
+    db.executemany(
+        """INSERT INTO messages(thread,seq,payload) VALUES(?,?,?)
+        ON CONFLICT(thread,seq) DO UPDATE SET payload=excluded.payload""",
+        (
+            (thread, seq, row if previous is None else compact_json(messages[seq]))
+            for seq, row in enumerate(rows)
+            if seq >= len(stored) or stored[seq] != row
+        ),
+    )
+    db.execute(
+        "DELETE FROM messages WHERE thread=? AND seq>=?", (thread, len(messages))
+    )
 
 
 def sync(db, order, changed, gone=None):
@@ -127,9 +241,24 @@ def sync(db, order, changed, gone=None):
         raise ValueError("Unknown active conversation")
     if gone and any(set(gone[kind]) & set(order[kind]) for kind in COLLECTIONS):
         raise ValueError("A deleted record is still in use")
+    talks = changed["threads"]
+    if gone:
+        deleted = set(gone["threads"])
+        talks = [talk for talk in talks if talk["id"] not in deleted]
+    heads = [{**x, "messages": None} if "messages" in x else x for x in talks]
+    cache = isinstance(db, Connection) and len(talks) == 1 and not gone
+    previous = None
+    current = list(map(snapshot, talks[0].get("messages", []))) if cache else None
     with db:
+        if cache:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA data_version").fetchone()
+            key = (talks[0]["id"], version, db.total_changes)
+            if db.last_save and db.last_save[0] == key:
+                previous = db.last_save[1]
         for kind in COLLECTIONS:
-            rows = changed[kind]
+            rows = heads if kind == "threads" else changed[kind]
             if rows:
                 db.executemany(
                     """INSERT INTO items(kind,id,payload) VALUES(?,?,?)
@@ -151,6 +280,8 @@ def sync(db, order, changed, gone=None):
             }
             if set(order[kind]) - ids:
                 raise ValueError("Missing workspace record")
+        for talk in talks:
+            save_messages(db, talk["id"], talk.get("messages", []), previous, current)
         if gone:
             for change in (
                 "UPDATE usage SET thread='' WHERE thread=?",
@@ -163,6 +294,11 @@ def sync(db, order, changed, gone=None):
             "UPDATE workspace SET payload=? WHERE id=1 AND payload<>?",
             (manifest, manifest),
         )
+    if isinstance(db, Connection):
+        db.last_save = None
+        if cache:
+            key = (talks[0]["id"], version, db.total_changes)
+            db.last_save = key, current
 
 
 def delete(db, order, changed, gone):
@@ -250,7 +386,8 @@ def reviews(db):
 def rows(db, kind, field, value):
     found = db.execute("SELECT payload FROM items WHERE kind=?", (kind,))
     items = (json.loads(row) for (row,) in found)
-    return [item for item in items if item.get(field) == value]
+    chosen = [item for item in items if item.get(field) == value]
+    return with_messages(db, chosen) if kind == "threads" else chosen
 
 
 def clock(seconds):
@@ -274,18 +411,24 @@ def export(db, kind, key, path):
         raise ValueError("Choose a folder for the export")
     if form not in ((".csv", ".json") if kind == "usage" else (".md", ".json")):
         raise ValueError("Unknown export format")
-    if kind == "usage":
-        found = {"usage": usage.export(db)}
-    else:
-        threads = rows(db, "threads", "id" if kind == "threads" else "project", key)
-        owner = threads[0]["project"] if threads and kind == "threads" else key
-        found = {
-            "projects": rows(db, "projects", "id", owner),
-            "threads": threads,
-            "tasks": [x for t in threads for x in rows(db, "tasks", "thread", t["id"])],
-        }
-        if not found.get(kind):
-            raise ValueError("Nothing to export")
+    with read_snapshot(db):
+        if kind == "usage":
+            found = {"usage": usage.export(db)}
+        else:
+            threads = rows(db, "threads", "id" if kind == "threads" else "project", key)
+            owner = threads[0]["project"] if threads and kind == "threads" else key
+            found = {
+                "projects": rows(db, "projects", "id", owner),
+                "threads": threads,
+                "tasks": [
+                    x for t in threads for x in rows(db, "tasks", "thread", t["id"])
+                ],
+            }
+            if not found.get(kind):
+                raise ValueError("Nothing to export")
+            ids = {k: [x["id"] for x in found[k]] for k in COLLECTIONS}
+            others = ids["projects"] + ids["tasks"]
+            found.update(records.history(db, threads=ids["threads"], subjects=others))
     if form == ".csv":
         text = io.StringIO()
         sheet = csv.DictWriter(text, usage.FIELDS, lineterminator="\n")

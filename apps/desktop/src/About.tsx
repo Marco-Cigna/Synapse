@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
-import { Download, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Copy, Download, RefreshCw } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
-import { Rich } from "./Chat";
-import { call, native } from "./state";
+import { Rich } from "./Rich";
+import { call, native, request, type BugDetails } from "./state";
 
 type Stage =
   "idle" | "checking" | "newest" | "found" | "fetching" | "ready" | "closing";
@@ -71,6 +71,11 @@ type Props = {
   busy: boolean;
 };
 export function About({ update: u, busy }: Props) {
+  const [details, setDetails] = useState<string | null>(null),
+    [loadingDetails, setLoadingDetails] = useState(false),
+    [detailsNote, setDetailsNote] = useState(""),
+    [detailsError, setDetailsError] = useState(""),
+    detailsButton = useRef<HTMLButtonElement>(null);
   const { version, updates, notices } = u.about,
     next = "Version " + u.found?.version;
   const status = {
@@ -87,6 +92,37 @@ export function About({ update: u, busy }: Props) {
         : "Send or save what you are writing first."),
     closing: "Closing Synapse…",
   };
+  async function loadDetails() {
+    setLoadingDetails(true);
+    setDetailsError("");
+    setDetailsNote("");
+    try {
+      const result = await request<BugDetails>("details");
+      setDetails(result.text);
+    } catch (e) {
+      setDetailsError((e as Error).message);
+    } finally {
+      setLoadingDetails(false);
+    }
+  }
+  async function copyDetails() {
+    if (!details) return;
+    setDetailsError("");
+    try {
+      await navigator.clipboard.writeText(details);
+      setDetailsNote("Copied to clipboard.");
+    } catch {
+      setDetailsError(
+        "Could not copy automatically. Select the text above and press Ctrl+C.",
+      );
+    }
+  }
+  function closeDetails() {
+    setDetails(null);
+    setDetailsNote("");
+    setDetailsError("");
+    setTimeout(() => detailsButton.current?.focus());
+  }
   return (
     <details>
       <summary>About &amp; updates</summary>
@@ -132,6 +168,51 @@ export function About({ update: u, busy }: Props) {
         {u.error && (
           <p role="alert" className="red">
             {u.error}
+          </p>
+        )}
+        <button
+          ref={detailsButton}
+          className="soft"
+          disabled={loadingDetails}
+          onClick={loadDetails}
+        >
+          <Copy />
+          {loadingDetails
+            ? "Collecting details…"
+            : "Copy details for a bug report"}
+        </button>
+        {details !== null && (
+          <>
+            <p className="muted">
+              Review these details before copying or sharing them. Nothing is
+              sent automatically.
+            </p>
+            <textarea
+              readOnly
+              aria-label="Details for a bug report"
+              rows={10}
+              spellCheck={false}
+              value={details}
+            />
+            <div className="line">
+              <button className="primary" onClick={copyDetails}>
+                <Copy />
+                Copy
+              </button>
+              <button className="soft" onClick={closeDetails}>
+                Close
+              </button>
+            </div>
+          </>
+        )}
+        {detailsNote && (
+          <p role="status" className="muted">
+            {detailsNote}
+          </p>
+        )}
+        {detailsError && (
+          <p role="alert" className="red">
+            {detailsError}
           </p>
         )}
         {notices && (

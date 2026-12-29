@@ -24,6 +24,14 @@ body:
     validations:
       required: true
   - type: textarea
+    id: details
+    attributes:
+      label: Details for a bug report
+      description: Open **Settings → About & updates → Copy details for a bug report**. Read the text first before pasting it here to check that it holds nothing you do not want to share.
+      placeholder: Paste the text from "Copy details for a bug report" after reading it first.
+    validations:
+      required: false
+  - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce

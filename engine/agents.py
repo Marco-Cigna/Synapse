@@ -1,16 +1,18 @@
 """Adapters for CLIs the user installed. No API credentials or shell interpolation."""
 
-import os, re, shutil, subprocess, json, time, tempfile
+import os, re, shutil, subprocess, json, time, tempfile, threading
 from pathlib import Path
 from cli_transport import CliProcess
 from cli_sessions import Sessions, shared_history
 import codex_stream
 from inference import cleanenv
+import log
 from profiles import DATA, MACHINE
 from usage import add, number
 
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 sessions = Sessions()
+_probe_state = threading.local()
 # Native programs below a PATH entry or npm prefix. The npm .cmd shims are left out
 # because they would pass arguments through cmd.exe.
 PROGRAMS = {
@@ -92,39 +94,172 @@ def probe(name, *args, timeout=12):
         )
 
 
+def last_probe_failure(name):
+    info = getattr(_probe_state, "failure", None)
+    return info if info and info[0] == name else None
+
+
+def last_probe_outcome(name):
+    info = getattr(_probe_state, "outcome", None)
+    return info if info and info.get("name") == name else None
+
+
+def _is_signed_out_output(name, rc, stdout_bytes, stderr_bytes):
+    if rc == 1 and not stdout_bytes.strip() and not stderr_bytes.strip():
+        return True
+    out_lines = tuple(stdout_bytes.decode("utf-8", "replace").splitlines())
+    err_lines = tuple(stderr_bytes.decode("utf-8", "replace").splitlines())
+    combined = (*out_lines, *err_lines)
+    if any("auth: sign-in" in f for f in log.sanitize_stderr(combined, program=name)):
+        return True
+    for line in combined:
+        low = line.strip().lower()
+        if any(
+            p in low
+            for p in (
+                "not logged in",
+                "logged out",
+                "not signed in",
+                "not authenticated",
+                "login required",
+                "please log in",
+                "please run /login",
+            )
+        ):
+            return True
+    return False
+
+
 def check(name, *, include_version=True):
+    _probe_state.failure = None
+    _probe_state.outcome = None
+    try:
+        binary(name)
+    except ValueError:
+        _probe_state.outcome = {
+            "name": name,
+            "kind": "missing",
+            "rc": None,
+            "stderr": (),
+            "error_type": "FileNotFoundError",
+        }
+        return {"ready": False, "status": "CLI missing or sign-in unavailable"}
+    last_proc = None
     try:
         version = (
             probe(name, "--version").stdout.decode(errors="replace").strip()[:50]
             if include_version
             else ""
         )
-        # Say which kind of sign-in will be used, because they are billed differently.
-        how, plan, fault = "", True, "Check account sign-in"
+        how, plan, confirmed_signed_out = "", True, False
+        fault = "Check account sign-in"
         if name == "codex":
-            r = probe(name, "login", "status")
+            r = last_proc = probe(name, "login", "status")
             ok = r.returncode == 0
             plan = b"chatgpt" in (r.stdout + r.stderr).lower()
             how = " · ChatGPT plan" if plan else " · API billing"
+            if not ok:
+                confirmed_signed_out = _is_signed_out_output(
+                    name, r.returncode, r.stdout, r.stderr
+                )
         elif name == "claude":
-            r = probe(name, "auth", "status", "--json")
-            s = json.loads(r.stdout or b"{}")
-            ok = s.get("loggedIn")
-            if ok and s.get("apiProvider") != "firstParty":
-                # Restricted mode ignores the settings that lead to a cloud provider.
-                ok = False
-                fault = "Sign in to Anthropic. Synapse cannot use a cloud provider"
-            plan = s.get("authMethod") == "claude.ai"
-            how = " · Claude plan" if plan else " · API billing"
+            r = last_proc = probe(name, "auth", "status", "--json")
+            if r.stdout.strip():
+                s = json.loads(r.stdout)
+                if not isinstance(s, dict):
+                    raise json.JSONDecodeError("expected object", "", 0)
+                ok = bool(s.get("loggedIn") and s.get("apiProvider") == "firstParty")
+                plan = s.get("authMethod") == "claude.ai"
+                how = " · Claude plan" if plan else " · API billing"
+                if not ok:
+                    cloud = bool(s.get("loggedIn") and s.get("apiProvider"))
+                    if cloud:
+                        # Restricted mode ignores the settings that lead to one.
+                        fault = (
+                            "Sign in to Anthropic. Synapse cannot use a cloud provider"
+                        )
+                    confirmed_signed_out = (
+                        cloud
+                        or s.get("loggedIn") is False
+                        or _is_signed_out_output(name, r.returncode, b"", r.stderr)
+                    )
+            else:
+                ok, plan, how = False, False, ""
+                if r.returncode == 0:
+                    raise json.JSONDecodeError("empty status", "", 0)
+                confirmed_signed_out = _is_signed_out_output(
+                    name, r.returncode, r.stdout, r.stderr
+                )
         else:
-            ok = probe(name, "login", "--status").returncode == 0
+            r = last_proc = probe(name, "login", "--status")
+            ok = r.returncode == 0
+            if not ok:
+                confirmed_signed_out = _is_signed_out_output(
+                    name, r.returncode, r.stdout, r.stderr
+                )
+        if not ok:
+            lines = tuple(r.stderr.decode("utf-8", "replace").splitlines())
+            kind = "signed_out" if confirmed_signed_out else "failed"
+            _probe_state.failure = (name, r.returncode, lines)
+            _probe_state.outcome = {
+                "name": name,
+                "kind": kind,
+                "rc": r.returncode,
+                "stderr": lines,
+                "error_type": None,
+            }
+            return {
+                "version": version,
+                "ready": False,
+                "plan": plan,
+                "status": fault if kind == "signed_out" else "Sign-in check failed",
+            }
         return {
             "version": version,
-            "ready": bool(ok),
+            "ready": True,
             "plan": plan,
-            "status": "Signed in" + how if ok else fault,
+            "status": "Signed in" + how,
         }
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired as e:
+        raw = e.stderr or b""
+        lines = tuple(
+            (
+                raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            ).splitlines()
+        )
+        _probe_state.failure = (name, None, lines)
+        _probe_state.outcome = {
+            "name": name,
+            "kind": "timeout",
+            "rc": None,
+            "stderr": lines,
+            "error_type": "TimeoutExpired",
+        }
+        return {"ready": False, "status": "CLI missing or sign-in unavailable"}
+    except json.JSONDecodeError:
+        rc = last_proc.returncode if last_proc is not None else None
+        lines = (
+            tuple(last_proc.stderr.decode("utf-8", "replace").splitlines())
+            if last_proc is not None
+            else ()
+        )
+        _probe_state.failure = (name, rc, lines)
+        _probe_state.outcome = {
+            "name": name,
+            "kind": "parse",
+            "rc": rc,
+            "stderr": lines,
+            "error_type": "JSONDecodeError",
+        }
+        return {"ready": False, "status": "Sign-in check failed"}
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        _probe_state.outcome = {
+            "name": name,
+            "kind": "failed",
+            "rc": None,
+            "stderr": (),
+            "error_type": log.safe_error_type(e),
+        }
         return {"ready": False, "status": "CLI missing or sign-in unavailable"}
 
 
@@ -161,8 +296,27 @@ def read_event(name, e, started):
             return e.get("text", "")
         item = e.get("item", {})
         if e.get("type") in ("error", "turn.failed"):
-            raise ValueError(
-                "Codex declined or failed the turn. Check login and quota."
+            err = e.get("error")
+            hint = (
+                err.get("message")
+                if isinstance(err, dict)
+                else e.get("message")
+                if isinstance(e.get("message"), str)
+                else ""
+            )
+            extra = (hint,) if hint else ()
+            raise log.attach(
+                ValueError(
+                    log.diagnose(
+                        "codex",
+                        None,
+                        (),
+                        structured=extra,
+                        fallback=f"Codex declined or failed the turn. Check login and quota. {log.DETAILS_HINT}",
+                    )
+                ),
+                program="codex",
+                structured=extra,
             )
         if e.get("type") == "item.completed" and item.get("type") == "agent_message":
             return item.get("text", "")
@@ -171,8 +325,20 @@ def read_event(name, e, started):
             return e.get("event", {}).get("delta", {}).get("text", "")
         if e.get("type") == "result":
             if e.get("is_error"):
-                raise ValueError(
-                    "Claude Code reported an error. Check login and quota."
+                hint = e.get("result") if isinstance(e.get("result"), str) else ""
+                extra = (hint,) if hint else ()
+                raise log.attach(
+                    ValueError(
+                        log.diagnose(
+                            "claude",
+                            None,
+                            (),
+                            structured=extra,
+                            fallback=f"Claude Code reported an error. Check login and quota. {log.DETAILS_HINT}",
+                        )
+                    ),
+                    program="claude",
+                    structured=extra,
                 )
             return "" if started else e.get("result", "")
     else:
@@ -339,9 +505,9 @@ def launch(slot, name, profile, cfg, cancel):
         if name == "claude" and slot.key:
             command.extend(["--input-format", "stream-json"])
     if not cancel.is_set():
-        slot.process = slot.enter_context(
-            CliProcess(command, root, cleanenv(NETWORK), cfg.firstToken)
-        )
+        proc = CliProcess(command, root, cleanenv(NETWORK), cfg.firstToken)
+        proc.program = name
+        slot.process = slot.enter_context(proc)
 
 
 def open_session(slot, name, profile, cancel):
@@ -361,7 +527,64 @@ def ready(slot, name, profile, cfg, cancel, mark=lambda key: None):
     signed_in = check(name, include_version=False)["ready"]
     mark("signInMs")
     if not signed_in:
-        raise ValueError("Sign-in required. Use your CLI account and recheck Settings.")
+        outcome = last_probe_outcome(name)
+        label = log.PROGRAM_LABELS.get(name, name)
+        if outcome is None:
+            raise ValueError(
+                "Sign-in required. Use your CLI account and recheck Settings."
+            )
+        kind = outcome["kind"]
+        rc = outcome["rc"]
+        lines = outcome["stderr"]
+        err_type = outcome["error_type"]
+        if kind == "signed_out":
+            msg = log.diagnose(
+                name,
+                rc,
+                lines,
+                fallback="Sign-in required. Use your CLI account and recheck Settings.",
+            )
+            raise log.attach(ValueError(msg), program=name, exit_code=rc, stderr=lines)
+        if kind == "missing":
+            raise log.attach(
+                ValueError(
+                    f"{label} CLI is missing. Check your installation in Settings."
+                ),
+                program=name,
+                error_type=err_type,
+            )
+        if kind == "timeout":
+            raise log.attach(
+                TimeoutError(
+                    f"Could not check {label} sign-in because the status command timed out. {log.DETAILS_HINT}"
+                ),
+                program=name,
+                stderr=lines,
+                error_type="TimeoutExpired",
+            )
+        if kind == "parse":
+            raise log.attach(
+                ValueError(
+                    f"Could not check {label} sign-in (unexpected status output). {log.DETAILS_HINT}"
+                ),
+                program=name,
+                exit_code=rc,
+                stderr=lines,
+                error_type="JSONDecodeError",
+            )
+        msg = log.diagnose(
+            name,
+            rc,
+            lines,
+            fallback=f"Could not check {label} sign-in. {log.DETAILS_HINT}",
+        )
+        raise log.attach(
+            ValueError(msg),
+            program=name,
+            exit_code=rc,
+            stderr=lines,
+            error_type=err_type,
+        )
     reused = slot.process is not None
     if not reused and not cancel.is_set():
         launch(slot, name, profile, cfg, cancel)
@@ -450,11 +673,60 @@ def run_cli(
                     process.deadline = time.monotonic() + cfg.stall
             if not cancel.is_set():
                 if not reply:
-                    raise ValueError("No answer from CLI. Check sign-in and version.")
+                    raise process.failure(
+                        ValueError,
+                        fallback=f"No answer from CLI. {log.DETAILS_HINT}",
+                    )
                 if key and name == "claude":
                     slot.remember(
                         history, current if history else prompt, "".join(reply)
                     )
+        except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
+            if isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
+                wrapped = process.write_failure(cancel, exc)
+                if wrapped is None:
+                    return ""
+                raise wrapped from None
+            if process.stderr:
+                existing = getattr(exc, "log_stderr", ()) or ()
+                existing_structured = getattr(exc, "log_structured", ()) or ()
+                rc = (
+                    getattr(exc, "log_exit_code", None)
+                    if getattr(exc, "log_exit_code", None) is not None
+                    else process.process.poll()
+                )
+                lines = process.stderr.snapshot(
+                    0.2 if rc is not None else 0.05, since=process.turn_seq
+                )
+                combined = tuple(dict.fromkeys((*lines, *existing)))
+                if combined or existing_structured or rc is not None:
+                    prog = getattr(exc, "log_program", None) or name
+                    if lines and log.DETAILS_HINT in str(exc):
+                        better = log.diagnose(
+                            prog,
+                            rc,
+                            combined,
+                            structured=existing_structured,
+                            fallback=str(exc),
+                        )
+                        if better != str(exc):
+                            raise log.attach(
+                                type(exc)(better),
+                                program=prog,
+                                exit_code=rc,
+                                stderr=combined,
+                                structured=existing_structured,
+                                error_type=getattr(exc, "log_error_type", None),
+                            ) from None
+                    log.attach(
+                        exc,
+                        program=prog,
+                        exit_code=rc,
+                        stderr=combined,
+                        structured=existing_structured,
+                        error_type=getattr(exc, "log_error_type", None),
+                    )
+            raise
         finally:
             if folder:
                 shutil.rmtree(folder, ignore_errors=True)

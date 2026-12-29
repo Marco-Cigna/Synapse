@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
-import agents, inference, profiles, store, worker, workflow
+import agents, inference, profiles, records, store, worker, workflow
 from cli_sessions import Sessions
 from cli_transport import CliProcess
 from test_cli import FAKE, NOTICE
@@ -18,6 +18,13 @@ from test_context import Model, Server
 
 BROKEN = "import sys; sys.stdin.readline(); sys.exit(3)"
 ENGINE = Path(__file__).resolve().parent
+
+
+def save_task(db, task="task", thread="t", review=None):
+    payload = dict(thread=thread, brief="Check the change", review={"id": review})
+    with db:
+        db.execute("INSERT INTO items VALUES('threads',?,'{}')", (thread,))
+        db.execute("INSERT INTO items VALUES('tasks',?,?)", (task, json.dumps(payload)))
 
 
 class RouteTests(unittest.TestCase):
@@ -86,6 +93,131 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(checked, self.launched)
         self.assertEqual(len(self.model.asked), int(local))
         self.assertEqual(self.engine.load.called, local)
+
+    def test_only_owner_can_decide_once(self):
+        save_task(self.db)
+        for kind, op in (
+            ("answer", "generate"),
+            ("preview", "preview"),
+            ("check", "test"),
+        ):
+            req = dict(thread="t", task="task", op=op, suite="python", provider="local")
+            step = worker.begin(self.db, req, 1)
+            choice = dict(
+                op="decide", thread="t", task="task", step=step, decision="give up"
+            )
+
+            def decide(**updates):
+                return worker.request({**choice, **updates}, self.db, None)
+
+            with self.assertRaises(ValueError):
+                decide()
+            records.interrupt(self.db)
+            for bad in (
+                dict(task="other"),
+                dict(thread="other"),
+                dict(decision="maybe"),
+                dict(step=True),
+            ):
+                with self.assertRaises(ValueError):
+                    decide(**bad)
+            self.assertEqual(decide(), {})
+            with self.assertRaises(ValueError):
+                decide(decision="retry")
+            records.finish_step(self.db, worker.begin(self.db, req, 1), "done")
+            self.assertEqual(records.interruptions(self.db), [])
+
+    def test_run_ownership(self):
+        key = "a" * 32
+        save_task(self.db, "A1", "A", key)
+        save_task(self.db, "B1", "B", key)
+        preview = dict(op="preview", task="A1", thread="A")
+        step = worker.begin(self.db, preview, 1)
+        records.finish_step(self.db, step, "done", review=key)
+        with patch.object(worker.threading, "Thread") as launch:
+            for op, task in (("generate", "A1"), ("test", "B1"), ("apply", "B1")):
+                req = dict(
+                    op=op, task=task, thread="B", review=key, confirmed=op, rev=1
+                )
+                with self.assertRaisesRegex(ValueError, "another"):
+                    worker.request(req, self.db, None)
+            launch.assert_not_called()
+        self.assertEqual(records.history(self.db, task="B1")["runs"], [])
+        runs = records.history(self.db, task="A1")["runs"]
+        self.assertEqual([len(run["steps"]) for run in runs], [1])
+
+    def test_standalone_preview_joins_saved_task(self):
+        key = "a" * 32
+        with self.db:
+            self.db.execute("INSERT INTO items VALUES('threads','t','{}')")
+        step = worker.begin(self.db, dict(op="preview", thread="t"), 1)
+        records.finish_step(self.db, step, "done", review=key)
+        payload = json.dumps(dict(thread="t", review={"id": key}))
+        with self.db:
+            self.db.execute("INSERT INTO items VALUES('tasks','task',?)", (payload,))
+        req = dict(op="test", task="task", thread="t", review=key, suite="python")
+        worker.begin(self.db, req, 1)
+        (run,) = records.history(self.db, task="task")["runs"]
+        self.assertEqual([s["kind"] for s in run["steps"]], ["preview", "check"])
+
+    def test_task_records_only_counts(self):
+        save_task(self.db)
+        self.script = FAKE.replace("session=str(i)", 'session="private-session"+str(i)')
+        self.enterContext(patch.dict(os.environ, {"RUN_SECRET": "private-value"}))
+        self.enterContext(patch.object(worker, "current", return_value=(1, self.cfg)))
+        for name in self.cfg.cli:
+            events = []
+            req = dict(
+                op="generate",
+                thread="t",
+                task="task",
+                provider=name,
+                rev=1,
+                messages=[{"role": "user", "content": "test"}],
+            )
+            worker.request(
+                req, self.db, lambda kind, **data: events.append((kind, data))
+            )
+            worker.running.join(15)
+            self.assertEqual(events[-1][0], "done", events)
+        history = worker.request(dict(op="history", task="task"), self.db, None)
+        self.assertEqual(len(history["runs"]), 3)
+        for run in history["runs"]:
+            self.assertEqual(run["goal"], "Check the change")
+            self.assertEqual(run["steps"][0]["reported"]["output"], 2)
+        for secret in ("private-session", "private-value", "response"):
+            self.assertNotIn(secret, json.dumps(history))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM usage").fetchone()[0], 3)
+
+    def test_record_failures(self):
+        req = dict(
+            op="generate",
+            thread="t",
+            task="task",
+            provider="local",
+            rev=1,
+            messages=[{"role": "user", "content": "test"}],
+        )
+        with patch.object(workflow, "graph") as graph:
+            with self.assertRaisesRegex(ValueError, "not been saved"):
+                worker.request(req, self.db, None)
+            graph.assert_not_called()
+        save_task(self.db)
+        events = []
+        with (
+            patch.object(records, "finish_step", side_effect=OSError("full")),
+            patch.object(workflow, "graph") as graph,
+        ):
+            graph.return_value.invoke.side_effect = lambda state, context: context.send(
+                "text", text="answer"
+            )
+            worker.request(
+                req, self.db, lambda kind, **data: events.append((kind, data))
+            )
+            worker.running.join(5)
+        self.assertIn(("text", {"text": "answer"}), events)
+        self.assertEqual(events[-1][0], "done")
+        self.assertIn("could not be saved", events[-1][1]["warning"])
 
     def test_only_the_selected_provider_runs(self):
         for name in self.providers:
@@ -161,6 +293,21 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("text", [kind for kind, _ in events])
         self.assert_only("antigravity")
 
+    def test_only_recorded_work_needs_a_decision_after_closing(self):
+        save_task(self.db)
+        for op in ("generate", "compact"):
+            self.assertIsNone(worker.begin(self.db, dict(op=op, thread="t"), None))
+        worker.recover(self.db)
+        self.assertEqual(records.history(self.db, threads=["t"])["runs"], [])
+        self.assertEqual(records.interruptions(self.db), [])
+
+        preview = dict(op="preview", thread="t")
+        worker.begin(self.db, preview, None, preview_id="a" * 32)
+        worker.recover(self.db)
+        (step,) = records.interruptions(self.db)
+        self.assertEqual(step["kind"], "preview")
+        self.assertIsNone(step["task"])
+
     def test_compacting_stays_local(self):
         turns = [
             {"role": role, "content": "word " * 50}
@@ -215,6 +362,84 @@ class RouteTests(unittest.TestCase):
 
 
 class PipeTests(unittest.TestCase):
+    def test_killed_steps_are_interrupted_on_first_request(self):
+        script = """
+import sys,time
+sys.path.insert(0,sys.argv[1])
+import worker
+def block(*args,**kwargs):
+    print("entered",flush=True)
+    time.sleep(60)
+worker.workflow.graph=worker.review.preview=worker.review.change=block
+worker.main()
+"""
+        for op, kind in (
+            ("generate", "answer"),
+            ("preview", "preview"),
+            ("test", "check"),
+            ("apply", "apply"),
+        ):
+            with self.subTest(op=op), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                config = root / "synapse.json"
+                config.write_text(json.dumps({"data": raw}))
+                env = {**os.environ, "SYNAPSE_CONFIG": str(config)}
+                db = store.initdb(root)
+                save_task(db, review="a" * 32)
+                run = records.start_run(db, "t", task="task")
+                records.finish_step(db, records.start_step(db, run, "answer"), "done")
+                db.close()
+                req = dict(
+                    op=op,
+                    id="a",
+                    thread="t",
+                    task="task",
+                    rev=1,
+                    provider="local",
+                    confirmed=op,
+                    review="a" * 32,
+                    suite="python",
+                    path=".",
+                    patch="",
+                    messages=[{"role": "user", "content": "hi"}],
+                )
+                with subprocess.Popen(
+                    [sys.executable, "-I", "-u", "-c", script, str(ENGINE)],
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                ) as engine:
+                    timer = threading.Timer(15, engine.kill)
+                    timer.start()
+                    try:
+                        engine.stdin.write(json.dumps(req) + "\n")
+                        engine.stdin.flush()
+                        for line in engine.stdout:
+                            if line.strip() == "entered":
+                                break
+                        else:
+                            self.fail("Action never started")
+                    finally:
+                        timer.cancel()
+                        engine.kill()
+                for _ in range(2):
+                    reply = subprocess.run(
+                        [sys.executable, "-I", "-u", str(ENGINE / "worker.py")],
+                        env=env,
+                        input=json.dumps(dict(op="history", id="h", task="task"))
+                        + "\n",
+                        text=True,
+                        capture_output=True,
+                        timeout=15,
+                        check=True,
+                    )
+                    runs = json.loads(reply.stdout)["data"]["runs"]
+                    self.assertEqual(
+                        [(s["kind"], s["status"]) for r in runs for s in r["steps"]],
+                        [("answer", "done"), (kind, "interrupted")],
+                    )
+
     def test_worker_answers_before_langgraph_loads(self):
         code = "import sys; sys.path.insert(0, sys.argv[1]); import worker; print('langgraph' in sys.modules)"
         loaded = subprocess.run(

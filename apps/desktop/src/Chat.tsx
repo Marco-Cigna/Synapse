@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect, useRef, memo } from "react";
+import { Fragment, useState, useEffect, useRef } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -25,6 +25,7 @@ import {
   type Settings,
 } from "./state";
 import { Compacted, level, Ring } from "./ContextView";
+import { ModelGuide } from "./SettingsView";
 import {
   cliTimings,
   full,
@@ -34,47 +35,11 @@ import {
   tally,
   type Meter,
 } from "./tokens";
+import { Rich } from "./Rich";
+export { Rich };
 export function Mark() {
   return <img src="/mark.png" alt="" className="mark" />;
 }
-export const Rich = memo(function Rich({ text }: { text: string }) {
-  return (
-    <div className="rich">
-      {text.split("```").map((x, i) =>
-        i % 2 ? (
-          <div className="codeblock" key={i}>
-            <div className="between">
-              <small>{x.split("\n")[0]}</small>
-              <button
-                title="Copy code"
-                onClick={() =>
-                  navigator.clipboard.writeText(x.slice(x.indexOf("\n") + 1))
-                }
-              >
-                <Copy />
-              </button>
-            </div>
-            <pre>{x.slice(x.indexOf("\n") + 1)}</pre>
-          </div>
-        ) : (
-          <span key={i}>
-            {x
-              .split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
-              .map((part, k) =>
-                part.startsWith("**") ? (
-                  <strong key={k}>{part.slice(2, -2)}</strong>
-                ) : part.startsWith("`") ? (
-                  <code key={k}>{part.slice(1, -1)}</code>
-                ) : (
-                  part
-                ),
-              )}
-          </span>
-        ),
-      )}
-    </div>
-  );
-});
 type Drawn = { current: number };
 /** The reply while it is written. Notes the time once its first text has been drawn. */
 function Live({ text, drawn }: { text: string; drawn: Drawn }) {
@@ -82,7 +47,7 @@ function Live({ text, drawn }: { text: string; drawn: Drawn }) {
   useEffect(() => {
     if (begun) setTimeout(() => (drawn.current ||= performance.now()));
   }, [begun]);
-  return <div className="rich">{text}</div>;
+  return <Rich text={text} streaming />;
 }
 type ChatProps = {
   thread: Thread;
@@ -219,6 +184,9 @@ export function Chat(p: ChatProps) {
                   {model.path ? "Open Settings" : "Choose a model file"}
                 </button>
               </div>
+              {!model.path && (
+                <ModelGuide key={model.runtime} runtime={model.runtime} />
+              )}
             </>
           ) : !msgs.length ? (
             <>

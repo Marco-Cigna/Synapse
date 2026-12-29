@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  clipText,
   fileName,
   fresh,
   nameOf,
@@ -39,6 +40,7 @@ import {
   type Note,
   type Project,
   type Review,
+  type Interruption,
   type Settings,
   type Task,
   type Thread,
@@ -63,16 +65,33 @@ import {
   summarise,
 } from "./tokens";
 
-function initial(data: Init) {
-  if (!data.workspace.projects?.length) data.workspace = fresh();
-  if (native) {
-    for (const t of data.workspace.tasks)
-      if (t.status === "Running") t.status = "Interrupted";
-    for (const t of data.workspace.threads)
-      for (const m of t.messages)
-        if (m.status === "Running") m.status = "Interrupted · retry when ready";
-  }
-  return data;
+function initial({ workspace }: Init): Workspace {
+  if (!workspace.projects?.length) return fresh();
+  if (!native) return workspace;
+  const running = (m: { status?: string }) => m.status === "Running";
+  if (
+    !workspace.tasks.some(running) &&
+    !workspace.threads.some((t) => t.messages.some(running))
+  )
+    return workspace;
+  return {
+    ...workspace,
+    tasks: workspace.tasks.map((t) =>
+      running(t) ? { ...t, status: "Interrupted" } : t,
+    ),
+    threads: workspace.threads.map((t) =>
+      t.messages.some(running)
+        ? {
+            ...t,
+            messages: t.messages.map((m) =>
+              running(m)
+                ? { ...m, status: "Interrupted · retry when ready" }
+                : m,
+            ),
+          }
+        : t,
+    ),
+  };
 }
 export function App() {
   const [data, start] = useState<Init>(),
@@ -81,7 +100,7 @@ export function App() {
     let live = true;
     request<Init>("init")
       .then((r) => {
-        if (live) start(initial(r));
+        if (live) start(r);
       })
       .catch((e) => fail(e.message));
     return () => {
@@ -125,14 +144,18 @@ type Outgoing = {
   share?: boolean;
   /** A repeated message. The draft and the selected provider stay as they are. */
   again?: boolean;
+  retryStep?: number;
 };
 type Page =
   "Conversation" | "Tasks" | "Review" | "Agents" | "Usage" | "Settings";
 function Desktop({ data }: { data: Init }) {
-  const [ws, set] = useState<Workspace>(data.workspace),
+  const [ws, set] = useState<Workspace>(() => initial(data)),
     [cfg, configure] = useState(data.settings),
     [rev, version] = useState(data.rev),
     [loaded, load] = useState(data.loaded);
+  const [pending, setPending] = useState(data.interrupted ?? []),
+    [deciding, setDeciding] = useState(false),
+    [retry, setRetry] = useState<Interruption>();
   const [page, go] = useState<Page>("Conversation"),
     [rail, collapse] = useState(() => window.innerWidth <= 950),
     [hidden, fold] = useState<Record<string, boolean>>({}),
@@ -148,7 +171,9 @@ function Desktop({ data }: { data: Init }) {
     [partial, stream] = useState("");
   const lock = useRef(false),
     saves = useRef<Promise<unknown>>(Promise.resolve()),
-    committed = useRef<Workspace | null>(null),
+    committed = useRef<Workspace | null>(
+      data.incremental ? data.workspace : null,
+    ),
     newest = useRef(ws),
     drawn = useRef(0);
   newest.current = ws;
@@ -282,6 +307,93 @@ function Desktop({ data }: { data: Init }) {
       go("Review");
     }
   }
+  const interrupted =
+    retry && page === "Review"
+      ? undefined
+      : pending.find((item) =>
+          page === "Conversation"
+            ? item.thread === thread.id
+            : (page === "Tasks" || page === "Review") && item.task === task?.id,
+        );
+  useEffect(() => {
+    if (page !== "Review") setRetry(undefined);
+  }, [page]);
+  async function decide(item: Interruption, decision: "give up" | "retry") {
+    const owner = ws.tasks.find((t) => t.id === item.task);
+    const source = ws.threads.find((t) => t.id === item.thread);
+    setDeciding(true);
+    try {
+      const preview = await request("decide", {
+        step: item.step,
+        thread: item.thread,
+        task: item.task,
+        decision,
+      });
+      if (
+        decision === "give up" ||
+        item.kind === "answer" ||
+        item.kind === "preview"
+      )
+        setPending((items) => items.filter((s) => s.step !== item.step));
+      if (decision === "give up") {
+        if (owner?.status === "Interrupted")
+          taskEdit(owner, { status: "Queued" });
+        notify("Stopped. You can start new work.");
+        return;
+      }
+      if (item.kind === "answer" && source && owner) {
+        const prompt = [...source.messages]
+          .reverse()
+          .find((m) => m.role === "user");
+        await send({
+          thread: source,
+          task: owner,
+          provider: item.provider || owner.assignee,
+          text: prompt?.content || owner.brief,
+          share: prompt?.shared,
+          again: true,
+          retryStep: item.step,
+        });
+      } else if (item.kind === "preview") {
+        if (!preview.patch) {
+          if (owner) {
+            select(owner.id);
+            go("Tasks");
+          }
+          open("patch");
+          return;
+        }
+        await stored();
+        const { warning, ...result } = await request("preview", {
+          ...preview,
+          thread: item.thread,
+          task: item.task,
+        });
+        if (owner) {
+          taskEdit(owner, { review: result, status: "In review" });
+          select(owner.id);
+          go("Review");
+        } else
+          make(
+            {
+              title: thread.title,
+              brief: "Review proposed change",
+              assignee: provider,
+            },
+            result,
+          );
+        if (warning) notify(Error(warning));
+      } else if (owner && owner.review?.id === item.review) {
+        select(owner.id);
+        setRetry(item);
+        go("Review");
+      } else notify(Error("Open the original task to continue."));
+    } catch (e) {
+      notify(e as Error);
+    } finally {
+      setDeciding(false);
+    }
+  }
   function stop() {
     request("cancel").catch(notify);
     close();
@@ -322,6 +434,21 @@ function Desktop({ data }: { data: Init }) {
         order[k] = next[k].map((row) => row.id);
         changed[k] = next[k].filter((row) => !previous.has(row));
       }
+      if (gone && committed.current) {
+        // A delete may reach disk even when its reply is lost.
+        const retained = new Set<unknown>([
+          ...next.threads,
+          ...next.projects,
+          ...next.tasks,
+        ]);
+        const previous = committed.current;
+        committed.current = {
+          ...previous,
+          threads: previous.threads.filter((row) => retained.has(row)),
+          projects: previous.projects.filter((row) => retained.has(row)),
+          tasks: previous.tasks.filter((row) => retained.has(row)),
+        };
+      }
       const r = await request(gone ? "delete" : "save", {
         order,
         changed,
@@ -359,14 +486,7 @@ function Desktop({ data }: { data: Init }) {
       kind,
       kind === "threads" ? thread.id : project.id,
     );
-    let result;
-    try {
-      result = await commit(workspace, gone);
-    } catch (e) {
-      // It may have been deleted all the same. The next save stores what is on screen.
-      committed.current = null;
-      throw e;
-    }
+    const result = await commit(workspace, gone);
     set(workspace);
     edit((d) =>
       Object.fromEntries(
@@ -459,25 +579,33 @@ function Desktop({ data }: { data: Init }) {
     const measured = (c: Context, turns = 2) => ({
       context: { ...c, provider: id, at: o.thread.messages.length + turns },
     });
-    update((w) => ({
-      ...w,
-      current: tid,
-      threads: w.threads.map((t) =>
-        t.id === tid
-          ? {
-              ...t,
-              provider: o.again ? t.provider : id,
-              title: t.messages.length
-                ? t.title
-                : t.title === "New conversation"
-                  ? o.text.trim().split("\n")[0].slice(0, 64)
-                  : t.title,
-              messages: [...t.messages, user, bot],
-            }
-          : t,
-      ),
-    }));
-    if (o.task) taskEdit(o.task, { status: "Running" });
+    const subject = o.task ?? list.find((t) => t.thread === tid);
+    const append = () =>
+      update((w) => ({
+        ...w,
+        current: tid,
+        threads: w.threads.map((t) =>
+          t.id === tid
+            ? {
+                ...t,
+                provider: o.again ? t.provider : id,
+                title: t.messages.length
+                  ? t.title
+                  : t.title === "New conversation"
+                    ? clipText(o.text.trim().split("\n")[0], 64) ||
+                      "New conversation"
+                    : t.title,
+                messages: [...t.messages, user, bot],
+              }
+            : t,
+        ),
+      }));
+    if (subject)
+      flushSync(() => {
+        append();
+        if (o.task) taskEdit(o.task, { status: "Running" });
+      });
+    else append();
     if (!o.task && !o.again) edit((d) => ({ ...d, [tid]: "" }));
     if (!o.again) reason(false);
     close();
@@ -493,12 +621,15 @@ function Desktop({ data }: { data: Init }) {
       result: any = {},
       error = "";
     try {
+      if (subject) await stored();
       result = await request(
         "generate",
         {
           provider: id,
           rev,
           thread: tid,
+          task: subject?.id,
+          retryStep: o.retryStep,
           project: o.thread.project,
           currentText:
             id === "claude" && cfg.cli[id].keepWarm && o.share
@@ -871,6 +1002,37 @@ function Desktop({ data }: { data: Init }) {
                   : " · unloaded")}
           </button>
         </header>
+        {interrupted && (
+          <section className="notice" aria-label="Interrupted work">
+            <p role="alert">
+              {
+                {
+                  answer: "Reply",
+                  preview: "Patch preview",
+                  check: (interrupted.suite || "Project") + " test",
+                  approve: "Patch approval",
+                  apply: "Branch creation",
+                }[interrupted.kind]
+              }{" "}
+              started {new Date(interrupted.started * 1000).toLocaleString()}{" "}
+              and was interrupted. Retry or give up?
+            </p>
+            <button
+              className="primary"
+              disabled={busy || deciding}
+              onClick={() => decide(interrupted, "retry")}
+            >
+              Retry
+            </button>{" "}
+            <button
+              className="soft"
+              disabled={busy || deciding}
+              onClick={() => decide(interrupted, "give up")}
+            >
+              Give up
+            </button>
+          </section>
+        )}
         {saveError && (
           <div role="alert" className="notice red">
             {saveError}
@@ -974,7 +1136,16 @@ function Desktop({ data }: { data: Init }) {
         )}
         {page === "Review" && task?.review && (
           <ReviewView
-            key={task.review.id}
+            key={task.review.id + (retry?.step ?? "")}
+            retry={retry?.review === task.review.id ? retry : undefined}
+            endRetry={(started) => {
+              if (started)
+                setPending((items) =>
+                  items.filter((s) => s.step !== retry?.step),
+                );
+              setRetry(undefined);
+            }}
+            stored={stored}
             task={task}
             save={(r) =>
               taskEdit(task, {
@@ -1101,6 +1272,10 @@ function Desktop({ data }: { data: Init }) {
       {["edit", "new", "task", "patch", "attach"].includes(modal) && (
         <Form
           kind={modal}
+          stored={stored}
+          thread={task?.thread ?? thread.id}
+          task={task?.id}
+          notify={notify}
           project={project}
           cfg={cfg}
           value={value}

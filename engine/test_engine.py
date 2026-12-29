@@ -3,9 +3,9 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
-import agents, profiles, review, store, worker
+import agents, lifetime, profiles, records, review, store, worker
 
 
 class EngineTests(unittest.TestCase):
@@ -19,6 +19,64 @@ class EngineTests(unittest.TestCase):
 
     def call(self, op, **args):
         return worker.request({"op": op, **args}, self.db, lambda *a, **kw: None)
+
+    def test_windows_accepts_sleep_request(self):
+        with lifetime.awake() as previous:
+            self.assertTrue(previous)
+
+    def test_sleep_request_ends_with_work(self):
+        self.enterContext(patch.object(worker, "DATA", self.root))
+        with self.db:
+            self.db.execute("INSERT INTO items VALUES('threads','t','{}')")
+        with (
+            patch.object(
+                lifetime.kernel,
+                "SetThreadExecutionState",
+                return_value=lifetime.ES_CONTINUOUS,
+            ) as state,
+            patch.object(worker.workflow, "graph"),
+            patch.object(agents, "check", return_value={}),
+            patch.object(review, "preview", side_effect=ValueError("bad patch")),
+            patch.object(review, "change") as change,
+            patch.object(agents, "prepare"),
+            patch.object(worker.runtime, "loaded", return_value="model"),
+        ):
+            self.call("prepare", rev=1)
+            self.call("status")
+            state.assert_not_called()
+            for op, outcome in [
+                ("generate", "done"),
+                ("compact", "done"),
+                ("probe", "done"),
+                ("preview", "error"),
+                ("test", "stopped"),
+                ("test", "done"),
+                ("apply", "done"),
+            ]:
+                with self.subTest(op=op, outcome=outcome):
+                    change.return_value = {"tested": outcome != "stopped"}
+                    send = Mock()
+                    req = {
+                        "op": op,
+                        "rev": 1,
+                        "confirmed": op,
+                        "thread": "t",
+                        "review": "a" * 32,
+                        "path": ".",
+                        "patch": "",
+                        "provider": "local",
+                        "messages": [{"role": "user", "content": "hello"}],
+                    }
+                    worker.request(req, self.db, send)
+                    worker.running.join(5)
+                    self.assertEqual(send.call_args.args[0], outcome)
+                    self.assertEqual(
+                        state.call_args_list, [call(0x80000001), call(0x80000000)]
+                    )
+                    state.reset_mock()
+            with self.assertRaises(RuntimeError), lifetime.awake():
+                raise RuntimeError()
+            self.assertEqual(state.call_args_list, [call(0x80000001), call(0x80000000)])
 
     def test_config(self):
         data = self.cfg.model_dump()
@@ -191,6 +249,43 @@ class EngineTests(unittest.TestCase):
 
     diff = "--- a/example.py\n+++ b/example.py\n@@ -1 +1 @@\n-value = 0\n+value = 2\n"
 
+    def checked_branch(self, key):
+        with self.db:
+            self.db.execute("INSERT INTO items VALUES('threads','t','{}')")
+        run = records.start_run(self.db, "t")
+        step = records.start_step(self.db, run, "check", review=key, suite="python")
+        result = review.change(key, "test", "python")
+        self.assertTrue(result["tested"])
+        records.finish_step(self.db, step, "done", tree=result["tree"])
+        review.change(key, "approve", db=self.db, version=result["tree"])
+        return review.change(key, "apply", db=self.db)["branch"]
+
+    def test_review_long_paths(self):
+        repo = self.init_repo()
+        review.git(repo, "config", "core.longpaths", "false")
+        config = repo / ".git" / "config"
+        before = config.read_bytes()
+        name = Path(*(["nested-folder"] * 9), "note.txt")
+        (repo / name).parent.mkdir(parents=True)
+        (repo / name).write_bytes(b"one\n")
+        review.git(repo, "add", ".")
+        review.git(repo, "commit", "-qm", "nested file")
+        data = self.root / ("data" * 25)
+        diff = f"--- a/{name.as_posix()}\n+++ b/{name.as_posix()}\n@@ -1 +1 @@\n-one\n+two\n"
+        with patch.object(review, "DATA", data):
+            key = review.preview(str(repo), self.diff + diff)["id"]
+            folder = data / "worktrees" / key
+            self.assertGreater(len(str(folder / name)), 260)
+            branch = self.checked_branch(key)
+            self.assertEqual(
+                review.git(repo, "show", f"{branch}:{name.as_posix()}"), "two"
+            )
+            self.assertIsNone(review.discard(set()))
+            self.assertFalse(folder.exists())
+            self.assertNotIn(key, review.git(repo, "worktree", "list"))
+        self.assertEqual((repo / name).read_bytes(), b"one\n")
+        self.assertEqual(config.read_bytes(), before)
+
     def test_review(self):
         repo = self.init_repo()
         self.assertIn("value = 0", review.get_files(str(repo), ["example.py"]))
@@ -201,8 +296,7 @@ class EngineTests(unittest.TestCase):
             key = rec["id"]
             with self.assertRaises(ValueError):
                 review.change(key, "apply")
-            self.assertTrue(review.change(key, "test", "python")["tested"])
-            branch = review.change(key, "apply")["branch"]
+            branch = self.checked_branch(key)
             self.assertEqual(
                 review.git(repo, "show", branch + ":example.py"), "value = 2"
             )

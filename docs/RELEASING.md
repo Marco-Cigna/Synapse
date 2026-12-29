@@ -70,7 +70,13 @@ The Microsoft Store is another [free way](https://learn.microsoft.com/en-us/wind
    .venv\Scripts\python tools\rehearse.py
    ```
 
-   The rehearsal builds two versions under another name. It clicks through the installer of the first, updates it from inside the app and by hand, goes back, makes an update fail and uninstalls. It leaves your own Synapse alone and takes about seven minutes.
+   The rehearsal needs a Windows session without administrator rights and a copy of the repository without your own changes. It builds two versions with a temporary update key. Their name and identifier are new in every run, `Synapse Rehearsal <token>` and `app.synapse.rehearsal.<token>`, so your own Synapse stays as it is. The first run also downloads Python and llama.cpp.
+
+   It clicks through the installer of the older version, measures how soon replies are on screen, updates from inside the app and by hand, goes back, interrupts updates and makes them fail, tries folders that belong to something else, and uninstalls. The app gets a private profile and a `synapse.json` that leads away from your data. Never start one of these installers or apps by hand, because these two are missing then.
+
+   If a scenario fails, the others are skipped and the test folder stays for diagnosis. Check which processes belong to the run before you delete it. The uninstaller also removes `HKCU\Software\Synapse contributors` if nothing else is in it.
+
+   Before tagging, run the [Release workflow](../.github/workflows/release.yml) by hand on the reviewed commit. GitHub offers this on the **Actions** page once `release.yml` is on `main`. Check that both jobs pass. A manual run stops after the build. Only a tag signs the update and creates the draft.
 3. Merge the branch. Tag the merged commit and push the tag:
 
    ```powershell
@@ -83,13 +89,11 @@ The Microsoft Store is another [free way](https://learn.microsoft.com/en-us/wind
 5. Publish the draft. Installed copies find it from that moment, because they ask for the latest published release. A pre-release is not offered to them.
 6. After the first release, remove "The first installer has not been published yet" from the [README](../README.md#with-the-installer) and update the [roadmap](ROADMAP.md).
 
-To try the workflow without a release, start it by hand on the **Actions** page. It then stops after the build. GitHub offers this once `release.yml` is on `main`.
-
 To do it without GitHub, run `tools\package.py`, then `tools\sign.py` with the path of the installer, and upload the three files yourself.
 
 ## If a release is bad
 
-Publish a fixed version with a higher number. Deleting the release only stops new updates, and installed copies do not go back by themselves. People can [install an earlier version](DATA.md#update-or-go-back) over the newer one.
+Publish a fixed version with a higher number. Deleting the release only stops new updates, and installed copies do not go back by themselves. Before recommending a downgrade, check the database format. Returning to 0.1 requires [restoring a pre-update copy](DATA.md#update-or-go-back). Back up the newer data separately to keep changes made after the update.
 
 ## What the installer contains
 

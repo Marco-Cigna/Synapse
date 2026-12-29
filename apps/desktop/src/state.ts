@@ -18,6 +18,23 @@ export type Profile = {
   flash: string;
   kv: string;
 };
+
+export type ModelFit = {
+  total: number;
+  free: number;
+  minimum: number;
+  cards: { name: string; total: number; free: number }[] | null;
+  models: {
+    file: string;
+    licence: string;
+    size: number;
+    url: string;
+    use: string;
+  }[];
+};
+export type BugDetails = {
+  text: string;
+};
 export type Settings = {
   version: number;
   default: string;
@@ -133,7 +150,19 @@ export type Workspace = {
   current: string;
   paused: boolean;
 };
+export type Interruption = {
+  step: number;
+  started: number;
+  thread: string;
+  task: string | null;
+  provider: string | null;
+  kind: "answer" | "preview" | "check" | "approve" | "apply";
+  review: string | null;
+  suite: string | null;
+};
 export type Init = {
+  interrupted?: Interruption[];
+  incremental?: boolean;
   settings: Settings;
   workspace: Workspace;
   loaded: string;
@@ -222,13 +251,81 @@ export function without(
   };
   return { gone, workspace };
 }
+type WellFormedString = string & {
+  isWellFormed?: () => boolean;
+  toWellFormed?: () => string;
+};
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const loneSurrogate =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** Replaces unpaired UTF-16 surrogates with U+FFFD so text never fails UTF-8 encoding. */
+export function cleanText(text: string): string {
+  const s = text as WellFormedString;
+  if (typeof s.isWellFormed === "function") {
+    return s.isWellFormed() ? text : s.toWellFormed!();
+  }
+  return text.replace(loneSurrogate, "\uFFFD");
+}
+
+/** Cuts text to at most `max` UTF-16 code units without splitting a visible character. */
+export function clipText(text: string, max: number): string {
+  const clean = cleanText(text);
+  if (clean.length <= max) return clean;
+  let end = 0;
+  for (const { segment, index } of graphemes.segment(clean)) {
+    if (index + segment.length > max) break;
+    end = index + segment.length;
+  }
+  return clean.slice(0, end);
+}
+
+/** Recursively replaces unpaired surrogates in outgoing request payloads, copying only on change. */
+export function cleanValue<T>(value: T): T {
+  if (typeof value === "string") return cleanText(value) as T;
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    let out: unknown[] | undefined;
+    for (let i = 0; i < value.length; i++) {
+      const prev = value[i];
+      const next = cleanValue(prev);
+      if (next !== prev) {
+        out ??= value.slice();
+        out[i] = next;
+      }
+    }
+    return (out ?? value) as T;
+  }
+  const obj = value as Record<string, unknown>;
+  let out: Record<string, unknown> | undefined;
+  for (const key of Object.keys(obj)) {
+    const cleanKey = cleanText(key);
+    const prev = obj[key];
+    const next = cleanValue(prev);
+    if (cleanKey !== key || next !== prev) {
+      if (!out) {
+        out = {};
+        for (const k of Object.keys(obj)) {
+          if (k === key) break;
+          out[k] = obj[k];
+        }
+      }
+      out[cleanKey] = next;
+    } else if (out) {
+      out[key] = prev;
+    }
+  }
+  return (out ?? value) as T;
+}
+
 /** A file name that Windows accepts, made from a title. */
 export const fileName = (title: string) =>
-  title
-    .replace(/[<>:"/\\|?*\p{Cc}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .slice(0, 60)
-    .replace(/^[ .]+|[ .]+$/g, "") || "Synapse";
+  clipText(
+    cleanText(title)
+      .replace(/[<>:"/\\|?*\p{Cc}]+/gu, " ")
+      .replace(/\s+/g, " "),
+    60,
+  ).replace(/^[ .]+|[ .]+$/g, "") || "Synapse";
 const windowsOnly = "Available in the Windows app only.";
 /** Runs a command of the desktop shell. */
 export async function call<T = void>(name: string, args = {}): Promise<T> {
@@ -258,7 +355,10 @@ export function request<T = any>(
   arg: Record<string, unknown> = {},
   event?: (e: Notice) => void,
 ): Promise<T> {
-  if (!native) return import("./demo").then((m) => m.respond(op, arg, event));
+  const safeOp = cleanText(op);
+  const safeArg = cleanValue(arg);
+  if (!native)
+    return import("./demo").then((m) => m.respond(safeOp, safeArg, event));
   ready ??= listen<Notice & { reason?: string }>(
     "synapse",
     ({ payload: e }) => {
@@ -287,7 +387,9 @@ export function request<T = any>(
     const id = uid();
     pending.set(id, { event, resolve, reject, seq: -1 });
     ready!
-      .then(() => invoke("request", { message: { ...arg, op, id } }))
+      .then(() =>
+        invoke("request", { message: { ...safeArg, op: safeOp, id } }),
+      )
       .catch((e) => {
         pending.delete(id);
         reject(Error(String(e)));

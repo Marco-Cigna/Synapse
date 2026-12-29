@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  clipText,
   pick,
   request,
   uid,
@@ -201,6 +202,10 @@ export function Agents({
 }
 
 type FormProps = {
+  stored: () => Promise<void>;
+  thread: string;
+  task?: string;
+  notify: (error: Error) => void;
   kind: string;
   project: Project;
   cfg: Settings;
@@ -219,7 +224,7 @@ export function Form(p: FormProps) {
     kind === "edit"
       ? project.name
       : kind === "task"
-        ? p.value.split("\n")[0].slice(0, 70)
+        ? clipText(p.value.split("\n")[0], 70)
         : "",
   );
   const [path, setPath] = useState(kind === "new" ? "" : project.path),
@@ -261,7 +266,17 @@ export function Form(p: FormProps) {
             })
           ).text,
         );
-      else p.review(await request("preview", { path, patch: text }));
+      else {
+        await p.stored();
+        const { warning, ...review } = await request("preview", {
+          path,
+          patch: text,
+          thread: p.thread,
+          task: p.task,
+        });
+        p.review(review);
+        if (warning) p.notify(Error(warning));
+      }
       close();
     } catch (e) {
       report((e as Error).message);
