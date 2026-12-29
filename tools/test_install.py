@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Install(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp(prefix="synapse-source-"))
+        self.folder = Path(tempfile.mkdtemp(prefix="synapse-source-")).resolve()
         self.addCleanup(shutil.rmtree, self.folder, True)
         self.clone, self.home = self.folder / "clone", self.folder / "Zoë's PC/Synapse"
         for name in ("clone/tools", "clone/engine", "clone/apps/desktop", "bin"):
