@@ -83,7 +83,7 @@ Running a project's tests runs its code with your Windows permissions. Only do t
 |---|---|---|
 | Update | **Settings → About & updates → Check for updates** | Update your clone, close Synapse and run the install command again |
 | Go back | Run the installer of an earlier version | Close Synapse and run `previous\Synapse.exe` in the installation folder. Keep the parent folder in place for shared dependencies |
-| Uninstall | **Installed apps** in the Windows settings. Select **Also delete your conversations and settings** if they should go too. | Delete the program folder and the shortcut |
+| Uninstall | **Installed apps** in the Windows settings. Select **Also delete all Synapse data** if it should go too. | Delete the program folder and the shortcut |
 
 An update downloads and installs only when you say so, and only if its signature is right.
 

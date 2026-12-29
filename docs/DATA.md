@@ -38,7 +38,7 @@ Synapse attempts to clear deleted content from the current and previous database
 
 ## Update or go back
 
-An update keeps your data, and so does going back to an earlier version. To go back, run the earlier installer. If it asks, both of its choices keep your data.
+An update keeps your data, and so does going back to an earlier version. To go back, run the earlier installer and leave **Replace it** selected. **Uninstall it first** keeps your data too, unless you select the box that deletes it.
 
 The database has a version number. When a new Synapse needs to change the database, it first copies it to `synapse.previous.sqlite`. The change then happens completely or not at all, so an interrupted update leaves the database as it was.
 
@@ -54,7 +54,7 @@ Every change is [tested in both directions](../tools/rollback.py) against each e
 
 ## Uninstall
 
-Uninstalling removes the program and keeps your data. If you select **Also delete your conversations and settings**, the whole folder `%LOCALAPPDATA%\app.synapse.workspace` goes, with the llama.cpp builds and the worktrees in it. A data folder in another place is never removed. Delete it yourself.
+Uninstalling removes the program and keeps your data. If you select **Also delete all Synapse data, including your conversations**, the whole folder `%LOCALAPPDATA%\app.synapse.workspace` goes, with the llama.cpp builds and the worktrees in it. A data folder in another place stays, and so does whatever a link leads to. Delete those yourself.
 
 ## Changing what is stored
 
