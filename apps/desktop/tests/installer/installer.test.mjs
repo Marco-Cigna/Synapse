@@ -12,7 +12,8 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -36,11 +37,17 @@ function start(line) {
     ["-I", join(import.meta.dirname, "hidden.py"), line],
     { env, stdio: ["pipe", "pipe", "inherit"] },
   );
-  const code = new Promise((resolve) =>
-    child.stdout.once("data", (text) => resolve(Number(text))),
-  );
-  started.push(child);
-  return { code, end: () => child.stdin.end() };
+  const lines = createInterface(child.stdout)[Symbol.asyncIterator]();
+  const next = async () => {
+    const { value, done } = await lines.next();
+    assert.ok(!done, `This could not be started: ${line}`);
+    return Number(value);
+  };
+  const pid = next(),
+    program = { pid, code: pid.then(next), end: () => child.stdin.end() };
+  program.code.catch(() => {}).then(() => (program.over = true));
+  started.push(program);
+  return program;
 }
 async function finish(line) {
   const program = start(line);
@@ -51,18 +58,30 @@ async function finish(line) {
 const setup = (version, target = home) =>
   `"${join(source, version, file(version))}" /S /NS /D=${target}`;
 const install = (...choice) => finish(setup(...choice));
-/** Ends an update in the middle, as a power cut would. */
+const has = (name) => existsSync(join(home, name));
+const note = "unfinished-installation.txt";
+/** Ends the process of an update after it has put the old version aside. */
 async function interrupt() {
+  assert.ok(!has(note) && !has("synapse.old"));
   const update = start(setup(newer)),
-    begun = ["synapse.old/engine/worker.py", "engine/python"];
-  let over;
-  update.code.then(() => (over = true));
-  while (!over && !begun.every((name) => existsSync(join(home, name))))
-    await sleep(20);
-  await run("taskkill.exe", ["/F", "/IM", file(newer)]);
-  await update.code;
+    pid = await update.pid;
+  try {
+    while (!has("synapse.old/engine/worker.py") || !has("engine/python")) {
+      assert.ok(!update.over, "The update ended before it was interrupted.");
+      await sleep(20);
+    }
+  } finally {
+    if (!update.over) process.kill(pid);
+  }
+  assert.equal(await update.code, 1);
   update.end();
-  assert.ok(existsSync(join(home, "unfinished-installation.txt")));
+  assert.ok(has(note));
+}
+/** Uninstalls like an installer that is about to put another version there. */
+async function uninstallFirst() {
+  const uninstaller = join(home, "uninstall.exe");
+  assert.equal(await finish(`"${uninstaller}" /S _?=${home}`), 0);
+  await rm(uninstaller);
 }
 const powershell = (command) =>
   run("powershell.exe", ["-NoProfile", "-Command", command], {
@@ -154,7 +173,10 @@ after(async () => {
   server.close();
   server.closeAllConnections();
   await stop("*");
-  for (const child of started) child.stdin.end();
+  for (const program of started) {
+    if (!program.over) process.kill(await program.pid);
+    program.end();
+  }
   const uninstaller = join(home, "uninstall.exe");
   if (existsSync(uninstaller))
     await finish(`"${uninstaller}" /S /DELETEAPPDATA _?=${home}`);
@@ -286,21 +308,29 @@ test("an update that cannot finish leaves the old version working", async () => 
   await new Promise((r) => lock.stdout.once("data", r));
   assert.equal(await install(newer), 2);
   lock.kill();
-  const backup = join(home, "synapse.old");
-  assert.deepEqual(existsSync(backup) ? await readdir(backup) : [], []);
-  assert.ok(!existsSync(backup), (await readdir(home)).join(", "));
+  assert.ok(!has("synapse.old"), (await readdir(home)).join(", "));
   // The next try has to find the old version again. Its new program is in place, but
   // Windows refuses the folders of the new engine.
+  const fail = async () => {
+    const everyone = "*S-1-1-0";
+    await run("icacls.exe", [home, "/deny", `${everyone}:(CI)(NP)(IO)(AD)`]);
+    try {
+      assert.equal(await install(newer), 2);
+    } finally {
+      await run("icacls.exe", [home, "/remove:d", everyone]);
+    }
+    assert.ok(!has("synapse.old"), (await readdir(home)).join(", "));
+  };
   await interrupt();
-  const everyone = "*S-1-1-0";
-  await run("icacls.exe", [home, "/deny", `${everyone}:(CI)(NP)(IO)(AD)`]);
-  try {
-    assert.equal(await install(newer), 2);
-  } finally {
-    await run("icacls.exe", [home, "/remove:d", everyone]);
-  }
-  assert.deepEqual(existsSync(backup) ? await readdir(backup) : [], []);
-  assert.ok(!existsSync(backup), (await readdir(home)).join(", "));
+  await fail();
+  assert.ok(!has(note));
+  // The same if the next installer uninstalls first. The note stays, because Windows
+  // no longer lists what was put back.
+  await interrupt();
+  await uninstallFirst();
+  assert.ok(!has("synapse.exe") && has("synapse.old/synapse.exe"));
+  await fail();
+  assert.ok(has(note));
   const app = await launch();
   assert.equal(await version(app), older);
   assert.ok(await app.run(kept));
@@ -308,6 +338,8 @@ test("an update that cannot finish leaves the old version working", async () => 
 });
 
 test("a repair leaves unrelated backups alone", async () => {
+  assert.equal(await install(older), 0);
+  assert.ok(!has(note));
   // A virus scanner may have taken the program away.
   await rm(join(home, "synapse.exe"));
   for (const [name, code] of [
@@ -319,30 +351,51 @@ test("a repair leaves unrelated backups alone", async () => {
     const sentinel = join(backup, "mine.txt");
     await writeFile(sentinel, "mine");
     assert.equal(await install(older), code);
-    assert.ok(existsSync(join(home, "synapse.exe")));
+    assert.ok(has("synapse.exe"));
     assert.equal(await readFile(sentinel, "utf8"), "mine");
     await rm(backup, { recursive: true });
   }
 });
 
 test("a folder of something else is left alone", async () => {
-  const theirs = join(folder, "theirs");
-  await mkdir(join(theirs, "engine"), { recursive: true });
-  await writeFile(join(theirs, "engine/worker.py"), "");
-  assert.equal(await install(older, theirs), 2);
-  assert.deepEqual(await readdir(theirs), ["engine"]);
+  const engine = ["engine/worker.py", "engine/NOTICES.txt"];
+  for (const names of [
+    [...engine, "engine/mine.txt"],
+    [...engine, "synapse.exe"],
+    ["uninstall.exe"],
+    ["synapse.old/mine.txt"],
+    [note],
+  ]) {
+    const theirs = await mkdtemp(join(folder, "theirs-"));
+    for (const name of names) {
+      await mkdir(dirname(join(theirs, name)), { recursive: true });
+      await writeFile(join(theirs, name), "mine");
+    }
+    assert.equal(await install(older, theirs), 2, names.join(", "));
+    const left = await readdir(theirs, {
+      recursive: true,
+      withFileTypes: true,
+    });
+    assert.equal(left.filter((x) => x.isFile()).length, names.length);
+    for (const name of names)
+      assert.equal(await readFile(join(theirs, name), "utf8"), "mine");
+  }
 });
 
 test("uninstalling removes everything except your data", async () => {
   await interrupt();
-  const uninstaller = join(home, "uninstall.exe");
-  assert.equal(await finish(`"${uninstaller}" /S _?=${home}`), 0);
-  // An uninstaller cannot delete itself while the test waits for it.
-  assert.deepEqual((await readdir(home)).sort(), [
-    "synapse.json",
-    "uninstall.exe",
-  ]);
+  // Started like this, it goes on in a copy of itself and can delete everything.
+  const command = `"${join(home, "uninstall.exe")}" /S /DELETEAPPDATA`,
+    uninstaller = start(command);
+  assert.equal(await uninstaller.code, 0);
+  while (await running()) await sleep(200);
+  uninstaller.end();
+  assert.deepEqual(await readdir(home), ["synapse.json"]);
+  // A data folder in another place stays, even if the application data is to go.
   assert.ok(existsSync(join(data, "synapse.sqlite")));
-  const key = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product}`;
-  await assert.rejects(run("reg.exe", ["query", key]));
+  for (const key of [
+    `Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product}`,
+    `Synapse contributors\\${product}`,
+  ])
+    await assert.rejects(run("reg.exe", ["query", `HKCU\\Software\\${key}`]));
 });

@@ -1,15 +1,17 @@
 ; The engine folder is replaced as a whole, so that no file of another version stays in it.
 ; The old version waits in synapse.old until the new one is complete. After an interruption
-; the next installer finds it there, and the note tells that the rest is ours as well.
+; the next installer finds it there.
 
 !define PROGRAM "$INSTDIR\synapse.exe"
 !define ENGINE "$INSTDIR\engine"
 !define OLD "$INSTDIR\synapse.old"
 !define NOTE "$INSTDIR\unfinished-installation.txt"
-!define NOTE_TEXT "This installation was interrupted. Start the installer again."
+!define NOTE_TEXT "The installation of ${PRODUCTNAME} in $INSTDIR was interrupted. Start the installer again."
 
 AllowSkipFiles off
 Var Old
+Var Listed
+Var Noted
 
 !macro Remove path
   ; The engine needs a moment to stop after the window has closed.
@@ -52,36 +54,33 @@ Var Old
   ${EndIf}
 !macroend
 
-!macro ReadNote
-  StrCpy $R0 ""
+; File names do not prove whose files these are. Windows lists where the program is installed.
+; Until it does, the note of an unfinished installation names the folder.
+!macro FindOurs
+  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "InstallLocation"
+  ${If} $R0 == '"$INSTDIR"'
+    StrCpy $Listed "yes"
+  ${EndIf}
   ${If} ${FileExists} "${NOTE}"
     FileOpen $R1 "${NOTE}" r
-    FileRead $R1 $R0
+    FileReadUTF16LE $R1 $R0
     FileClose $R1
+    ${If} $R0 == "${NOTE_TEXT}"
+      StrCpy $Noted "yes"
+    ${EndIf}
   ${EndIf}
 !macroend
 
-!macro OnlyOurs
-  !insertmacro ReadNote
-  ${If} $R0 != "${NOTE_TEXT}"
-    ${If} ${FileExists} "${NOTE}"
-    ${OrIf} ${FileExists} "${OLD}"
-      !insertmacro StopInstall "Choose another folder. $INSTDIR already has a file or folder that this installer needs to create."
-    ${EndIf}
-    ; A virus scanner may have taken synapse.exe away, so the engine alone is enough.
-    ${If} ${FileExists} "${ENGINE}"
-    ${OrIf} ${FileExists} "${PROGRAM}"
-      ${IfNot} ${FileExists} "${ENGINE}\worker.py"
-      ${OrIfNot} ${FileExists} "${ENGINE}\NOTICES.txt"
-        !insertmacro StopInstall "Choose another folder. $INSTDIR contains files from another program."
-      ${EndIf}
-    ${EndIf}
+!macro Refuse path
+  ${If} ${FileExists} "${path}"
+    !insertmacro StopInstall "${path} already exists and may belong to something else. Move it away or choose another folder."
   ${EndIf}
 !macroend
 
 !macro FinishCleanup
   !insertmacro RemoveOld
-  ${IfNot} ${FileExists} "${OLD}"
+  ${If} $Listed == "yes"
+  ${AndIfNot} ${FileExists} "${OLD}"
     Delete "${NOTE}"
   ${EndIf}
 !macroend
@@ -118,14 +117,26 @@ Var Old
 
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro OneAtATime
-  !insertmacro OnlyOurs
+  !insertmacro FindOurs
+  ${If} $Noted != "yes"
+    !insertmacro Refuse "${NOTE}"
+    !insertmacro Refuse "${OLD}"
+    ${If} $Listed != "yes"
+      !insertmacro Refuse "${PROGRAM}"
+      !insertmacro Refuse "${ENGINE}"
+      !insertmacro Refuse "$INSTDIR\uninstall.exe"
+    ${EndIf}
+  ${EndIf}
   !insertmacro CheckIfAppIsRunning "${PROGRAM}" "${PRODUCTNAME}"
-  ClearErrors
-  FileOpen $R1 "${NOTE}" w
-  FileWrite $R1 "${NOTE_TEXT}"
-  FileClose $R1
-  ${If} ${Errors}
-    !insertmacro StopInstall "Cannot write the installation note in $INSTDIR."
+  ${If} $Noted != "yes"
+    ClearErrors
+    FileOpen $R1 "${NOTE}" w
+    FileWriteUTF16LE /BOM $R1 "${NOTE_TEXT}"
+    System::Call 'kernel32::FlushFileBuffers(p R1)'
+    FileClose $R1
+    ${If} ${Errors}
+      !insertmacro StopInstall "Cannot write the installation note in $INSTDIR."
+    ${EndIf}
   ${EndIf}
   ${If} ${FileExists} "${OLD}\synapse.exe"
   ${AndIf} ${FileExists} "${OLD}\engine\worker.py"
@@ -148,6 +159,7 @@ Var Old
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro Remove "${OLD}\synapse.exe"
   StrCpy $Old "replaced"
+  StrCpy $Listed "yes"
   ${If} ${Silent}
     !insertmacro FinishCleanup
   ${EndIf}
@@ -182,20 +194,34 @@ Function .onInstFailed
     !insertmacro Remove "${ENGINE}"
     ${IfNot} ${FileExists} "${ENGINE}"
       Delete "${PROGRAM}"
-      Delete "${NOTE}"
+      ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+        Delete "${NOTE}"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 FunctionEnd
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro OneAtATime
+  !insertmacro FindOurs
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  !insertmacro Remove "${ENGINE}"
-  !insertmacro ReadNote
-  ${If} $R0 == "${NOTE_TEXT}"
-    !insertmacro FinishCleanup
+  ${If} $Listed == "yes"
+  ${OrIf} $Noted == "yes"
+    !insertmacro Remove "${ENGINE}"
+  ${EndIf}
+  ${If} $Noted == "yes"
+    ; An installer that is about to replace this version runs the uninstaller in its folder.
+    ; After an interrupted update, the only complete version is then in synapse.old.
+    ${If} $EXEDIR != $INSTDIR
+    ${OrIfNot} ${FileExists} "${OLD}\synapse.exe"
+    ${OrIfNot} ${FileExists} "${OLD}\engine\worker.py"
+      !insertmacro RemoveOld
+      ${IfNot} ${FileExists} "${OLD}"
+        Delete "${NOTE}"
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   RMDir "$INSTDIR"
 !macroend

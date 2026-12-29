@@ -1,7 +1,7 @@
 """Run one command line on a desktop that is not visible.
 
-Prints the exit code when the program ends. What it started may go on there until standard
-input closes."""
+Prints the process ID, and the exit code when the program ends. What it started may go on
+there until standard input closes."""
 
 import ctypes
 import sys
@@ -41,6 +41,7 @@ if not kernel.CreateProcessW(
     *(ctypes.byref(startup), ctypes.byref(process)),
 ):
     raise ctypes.WinError(ctypes.get_last_error())
+print(process.id, flush=True)
 code = w.DWORD()
 kernel.WaitForSingleObject(w.HANDLE(process.process), -1)
 kernel.GetExitCodeProcess(w.HANDLE(process.process), ctypes.byref(code))

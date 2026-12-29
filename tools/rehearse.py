@@ -53,7 +53,8 @@ def main():
         for version, installer in installers.items():
             sign(installer, version, public_key)
     package.run(
-        *(shutil.which("node"), "--test", "tests/installer/*.test.mjs"),
+        *(shutil.which("node"), "--test", "--test-timeout=300000", "--test-force-exit"),
+        "tests/installer/*.test.mjs",
         cwd=package.APP,
         env={
             **os.environ,
