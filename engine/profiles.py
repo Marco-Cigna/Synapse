@@ -15,13 +15,27 @@ def machine():
 
 MACHINE = machine()
 HOME = Path(os.environ["LOCALAPPDATA"]) / "app.synapse.workspace"
-DATA = Path(MACHINE.get("data") or HOME / "data")
+ENGINE = Path(__file__).resolve().parent
+
+
+def storage(chosen):
+    """The data folder. It cannot be in the engine's own, which every update replaces."""
+    path = Path(os.path.abspath(chosen))
+    if any(x.resolve().is_relative_to(ENGINE) for x in (path, *path.parents)):
+        raise ValueError(
+            f"Your data cannot be in {path}, because updates replace the engine folder."
+            ' Move it to another folder and change "data" in synapse.json.'
+        )
+    return Path(chosen)
+
+
+DATA = storage(MACHINE.get("data") or HOME / "data")
 
 
 def llama(name):
     """The llama.cpp folder chosen for this PC, the installer's or the user's."""
     chosen = MACHINE.get("runtimes", {}).get(name)
-    bundled = Path(__file__).resolve().parent / "runtime" / name
+    bundled = ENGINE / "runtime" / name
     if chosen or bundled.is_dir():
         return Path(chosen or bundled)
     return HOME / "runtime" / name

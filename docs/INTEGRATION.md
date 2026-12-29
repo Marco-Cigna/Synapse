@@ -108,7 +108,7 @@ The defaults suit most PCs. To change them, start from [machine.example.json](pr
 | Key | Meaning | Default |
 |---|---|---|
 | `install` | Program folder, from source only. A new folder, or one with an earlier version | `%LOCALAPPDATA%\Programs\Synapse` |
-| `data` | Conversations, settings and worktrees | `%LOCALAPPDATA%\app.synapse.workspace\data` |
+| `data` | Conversations, settings and worktrees. Synapse does not start if this is inside its `engine` folder. | `%LOCALAPPDATA%\app.synapse.workspace\data` |
 | `python` | Python 3.12 that already has the packages | The one from the installer, or an environment in the program folder |
 | `runtimes.vulkan`, `runtimes.cuda` | llama.cpp folders | The Vulkan build from the installer, otherwise `%LOCALAPPDATA%\app.synapse.workspace\runtime\…` |
 | `cli.codex`, `cli.claude`, `cli.antigravity` | Full path to a CLI | Found automatically |

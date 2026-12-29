@@ -1,5 +1,6 @@
 """Database versions, deleting and exporting, on temporary copies of a 0.1 database."""
 
+import _winapi
 import csv
 import json
 import os
@@ -140,6 +141,27 @@ class VersionTests(StoreTests):
             )
             self.assertEqual(run.returncode, 1)
             self.assertIn(reason, run.stderr.strip().splitlines()[-1])
+
+    def test_an_update_never_replaces_the_folder_with_the_data(self):
+        engine, elsewhere = self.root / "engine", self.root / "elsewhere"
+        engine.mkdir()
+        elsewhere.mkdir()
+        _winapi.CreateJunction(str(engine), str(self.root / "to-engine"))
+        _winapi.CreateJunction(str(elsewhere), str(engine / "to-elsewhere"))
+        with patch.object(profiles, "ENGINE", engine.resolve()):
+            for folder in (
+                engine,
+                engine / "data",
+                str(engine).upper() + "/data",
+                elsewhere / "../engine/data",
+                self.root / "to-engine/data",
+                engine / "to-elsewhere",
+            ):
+                with self.assertRaisesRegex(ValueError, "updates replace"):
+                    profiles.storage(folder)
+            for folder in (self.root, elsewhere, self.root / "engine-data"):
+                self.assertEqual(profiles.storage(folder), folder)
+        self.assertEqual([x.name for x in engine.iterdir()], ["to-elsewhere"])
 
     def test_settings_from_a_newer_synapse_open_but_cannot_be_saved(self):
         db = self.open()

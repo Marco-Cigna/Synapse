@@ -80,7 +80,10 @@ fn launch(app: AppHandle) -> Result<Worker, String> {
         BufReader::new(errors)
             .split(b'\n')
             .map_while(Result::ok)
-            .map(|line| String::from_utf8_lossy(&line).trim().to_string())
+            .map(|line| {
+                let line = String::from_utf8_lossy(&line);
+                line.trim().trim_start_matches("ValueError: ").to_string()
+            })
             .filter(|line| !line.is_empty())
             .last()
             .unwrap_or_default()
