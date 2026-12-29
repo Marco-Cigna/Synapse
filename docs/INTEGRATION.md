@@ -102,7 +102,7 @@ Your own agreement with the provider applies, and terms change. Use your own acc
 
 The defaults suit most PCs. To change them, start from [machine.example.json](profiles/machine.example.json) and keep the keys you need. Every key is optional.
 
-- **With the installer**, choose the program folder while installing. Save the other keys as `synapse.json` beside `synapse.exe` and restart Synapse. Updates keep that file.
+- **With the installer**, choose the program folder while installing. Save the other keys as `synapse.json` beside `synapse.exe` and restart Synapse. Updates keep that file. They replace the whole `engine` folder beside it and put the old version into `synapse.old` until they are done, so keep nothing of your own in these two. To move Synapse later, uninstall it, install it in the other folder and take your `synapse.json` along. Your data stays where it is.
 - **From source**, save the file as `synapse.local.json` in the repository, which Git ignores, and run `tools\install.ps1` again. It writes the keys the app needs to `synapse.json`.
 
 | Key | Meaning | Default |

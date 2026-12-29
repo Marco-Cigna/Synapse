@@ -1,9 +1,10 @@
 """Run one command line on a desktop that is not visible.
 
 Prints the process ID, and the exit code when the program ends. What it started may go on
-there until standard input closes. With "click" as the second argument, it selects the default
-button on every page of an installer and prints what the page said, with a star before the
-option that was selected. It clears every box, so that the installer does not open the app."""
+there until standard input closes. A number as the second argument is for an installer. It
+selects the default button that many times and prints what each page said, with a star before
+the option that was selected. It clears every box, so that the installer does not open the
+app."""
 
 import ctypes
 import json
@@ -57,20 +58,23 @@ def read(window):
     return [(control.value, label(control)) for control in controls]
 
 
-def click(last):
+def turn(pages, clicks):
+    """Print a page that is new and complete, then select its button."""
     for window in windows(user.EnumDesktopWindows, desktop):
-        button = w.HWND(user.GetDlgItem(window, 1))
-        if not user.IsWindowEnabled(button):
-            continue
-        # A page that is still changing would leave the click to the page after it.
         page = read(window)
+        # A page that is still changing would leave the click to the page after it.
         time.sleep(1)
-        if not page or page == last or page != read(window):
+        if not page or [page] == pages[-1:] or page != read(window):
             continue
-        print(json.dumps([text for _, text in page if text]), flush=True)
-        user.PostMessageW(window, WM_COMMAND, 1, button)
-        return page
-    return last
+        # A message and an installation that failed only have the second button.
+        for number in 1, 2:
+            button = w.HWND(user.GetDlgItem(window, number))
+            if user.IsWindowEnabled(button):
+                pages.append(page)
+                print(json.dumps([text for _, text in page if text]), flush=True)
+                if len(pages) <= clicks:
+                    user.PostMessageW(window, WM_COMMAND, number, button)
+                return
 
 
 user = ctypes.WinDLL("user32", use_last_error=True)
@@ -89,11 +93,12 @@ if not kernel.CreateProcessW(
 ):
     raise ctypes.WinError(ctypes.get_last_error())
 print(process.id, flush=True)
-code, page = w.DWORD(), None
+code, pages = w.DWORD(), []
+clicks = int(sys.argv[2]) if sys.argv[2:] else None
 while kernel.WaitForSingleObject(
-    w.HANDLE(process.process), 100 if sys.argv[2:] == ["click"] else -1
+    w.HANDLE(process.process), -1 if clicks is None else 100
 ):
-    page = click(page)
+    turn(pages, clicks)
 kernel.GetExitCodeProcess(w.HANDLE(process.process), ctypes.byref(code))
 print(code.value, flush=True)
 sys.stdin.read()

@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
+  copyFile,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -32,12 +35,12 @@ const answer = { status: 200 },
   started = [];
 
 /** Runs a command line on a hidden desktop. Collects an installer's pages by clicking. */
-function start(line, pages) {
+function start(line, pages, clicks = 99) {
   const child = spawn(
     process.env.SYNAPSE_PYTHON || "python",
     [
       ...["-I", join(import.meta.dirname, "hidden.py"), line],
-      ...(pages ? ["click"] : []),
+      ...(pages ? [String(clicks)] : []),
     ],
     { env, stdio: ["pipe", "pipe", "inherit"] },
   );
@@ -64,15 +67,26 @@ async function finish(line, pages) {
 const setup = (version, target = home, how = "/S") =>
   `"${join(source, version, file(version))}" ${how} /NS /D=${target}`;
 const install = (...choice) => finish(setup(...choice));
-/** Installs with what is already selected, and returns what each page said. */
-async function click(version) {
-  const pages = [];
-  assert.equal(await finish(setup(version, home, ""), pages), 0);
-  assert.equal(await running(), "", JSON.stringify(pages));
+/** Installs with what is already selected. Only these pages may appear. */
+async function click(version, ...titles) {
+  const pages = [],
+    code = await finish(setup(version, home, ""), pages),
+    said = JSON.stringify(pages);
+  assert.equal(code, 0, said);
+  assert.equal(await running(), "", said);
+  assert.equal(pages.length, titles.length, said);
+  for (const [i, title] of titles.entries())
+    assert.ok(pages[i].includes(title), said);
   return pages;
 }
+const welcome = `Welcome to ${product} Setup`,
+  place = "Choose Install Location",
+  complete = `Completing ${product} Setup`;
 const has = (name) => existsSync(join(home, name));
 const note = "unfinished-installation.txt";
+/** What Windows lists under installed apps. */
+const listed = async () =>
+  (await run("reg.exe", ["query", listing])).stdout.trim();
 /** Ends the process of an update after it has put the old version aside. */
 async function interrupt() {
   assert.ok(!has(note) && !has("synapse.old"));
@@ -90,11 +104,43 @@ async function interrupt() {
   update.end();
   assert.ok(has(note));
 }
+const uninstaller = () => join(home, "uninstall.exe");
+/** The uninstaller as an installer runs it, which waits for the result. */
+const inPlace = () => `"${uninstaller()}" /S _?=${home}`;
 /** Uninstalls like an installer that is about to put another version there. */
 async function uninstallFirst() {
-  const uninstaller = join(home, "uninstall.exe");
-  assert.equal(await finish(`"${uninstaller}" /S _?=${home}`), 0);
-  await rm(uninstaller);
+  assert.equal(await finish(inPlace()), 0);
+  await rm(uninstaller());
+}
+/** Uninstalls like Windows. The uninstaller goes on in a copy of itself. */
+async function uninstall(...options) {
+  const program = start([`"${uninstaller()}"`, "/S", ...options].join(" "));
+  assert.equal(await program.code, 0);
+  while (await running()) await sleep(200);
+  program.end();
+}
+/** Puts files of someone else in a folder. */
+async function put(path, names) {
+  for (const name of names) {
+    await mkdir(dirname(join(path, name)), { recursive: true });
+    await writeFile(join(path, name), "mine");
+  }
+}
+/** Nothing there is touched, and Windows lists the same as before. */
+async function refused(path, names, ...tries) {
+  const files = async () =>
+      (await readdir(path, { recursive: true, withFileTypes: true }))
+        .filter((x) => x.isFile())
+        .map((x) => x.name)
+        .sort(),
+    before = [await files(), await listed()];
+  for (const act of tries) {
+    const code = await (typeof act === "string" ? finish(act) : act());
+    if (code !== undefined) assert.equal(code, 2, `${act} ${names}`);
+    assert.deepEqual([await files(), await listed()], before);
+    for (const name of names)
+      assert.equal(await readFile(join(path, name), "utf8"), "mine");
+  }
 }
 const powershell = (command) =>
   run("powershell.exe", ["-NoProfile", "-Command", command], {
@@ -126,7 +172,7 @@ async function attach(seconds) {
     flatten: true,
   });
   const app = drive((method, params) => cdp.send(method, params, sessionId));
-  await app.until(() => document.querySelector(".shell"));
+  await app.until(() => document.querySelector(".shell, .empty [role=alert]"));
   app.leave = cdp.close;
   return app;
 }
@@ -190,14 +236,13 @@ after(async () => {
     if (!program.over) process.kill(await program.pid);
     program.end();
   }
-  const uninstaller = join(home, "uninstall.exe");
-  if (existsSync(uninstaller))
-    await finish(`"${uninstaller}" /S /DELETEAPPDATA _?=${home}`);
+  if (existsSync(uninstaller()))
+    await finish(`"${uninstaller()}" /S /DELETEAPPDATA _?=${home}`);
   await rm(folder, { recursive: true, force: true, maxRetries: 20 });
 });
 
 test("a new PC needs nothing but the installer", async () => {
-  assert.equal((await click(older)).length, 3);
+  await click(older, welcome, place, complete);
   await writeFile(
     join(home, "synapse.json"),
     JSON.stringify({ data, cli: { claude: await clock(folder) } }),
@@ -227,6 +272,10 @@ test("a reply is on screen soon after the CLI wrote it", async (t) => {
 
 test("an update installs from inside the app", async (t) => {
   await writeFile(join(home, "engine/left_behind.py"), "");
+  // What a link leads to belongs to someone else.
+  const linked = join(folder, "linked");
+  await put(linked, ["mine.txt"]);
+  await symlink(linked, join(home, "engine/linked"), "junction");
   const latest = JSON.parse(
       await readFile(join(source, newer, "latest.json"), "utf8"),
     ),
@@ -277,8 +326,8 @@ test("an update installs from inside the app", async (t) => {
   assert.equal(await version(updated), newer);
   // The installer is still deleting the old engine.
   while (/installer/.test(await running())) await sleep(500);
-  const names = await readdir(join(home, "engine"));
-  assert.ok(names.includes("worker.py") && !names.includes("left_behind.py"));
+  assert.ok(has("engine/worker.py") && !has("engine/left_behind.py"));
+  assert.ok(!has("engine/linked") && existsSync(join(linked, "mine.txt")));
   assert.deepEqual((await readdir(home)).sort(), [
     "engine",
     "synapse.exe",
@@ -312,15 +361,33 @@ test("clicking through replaces the other version in place", async () => {
     [newer, "An older version"],
     [older, "A newer version"],
   ]) {
-    // One page more than on a new PC, and none of the uninstaller.
-    const pages = await click(version);
-    assert.equal(pages.length, 4, JSON.stringify(pages));
+    const asks = "Already Installed",
+      pages = await click(version, welcome, asks, place, complete);
     for (const text of [found, "*Replace it (recommended)."])
       assert.ok(pages[1].some((x) => x.startsWith(text)));
-    const { stdout } = await run("reg.exe", ["query", listing]);
-    assert.ok(stdout.includes(`DisplayVersion    REG_SZ    ${version}`));
+    assert.ok(
+      (await listed()).includes(`DisplayVersion    REG_SZ    ${version}`),
+    );
     assert.ok(!has(note) && !has("synapse.old") && has("synapse.json"));
   }
+});
+
+test("nothing else changes the installation while a setup is open", async () => {
+  // Whoever starts the installer twice has two windows. The second would not know
+  // what the first one did.
+  const open = [],
+    first = start(setup(newer, home, ""), open, 0);
+  while (!open.length) await sleep(100);
+  assert.ok(open[0].includes(welcome));
+  await refused(home, [], setup(newer), uninstall, async () => {
+    const pages = [],
+      code = await finish(setup(newer, home, ""), pages);
+    assert.match(pages.flat().join(), /is already being installed or removed/);
+    return code;
+  });
+  process.kill(await first.pid);
+  await first.code;
+  first.end();
 });
 
 test("an update that cannot finish leaves the old version working", async () => {
@@ -353,13 +420,12 @@ test("an update that cannot finish leaves the old version working", async () => 
   await interrupt();
   await fail();
   assert.ok(!has(note));
-  // The same if the next installer uninstalls first. The note stays, because Windows
-  // no longer lists what was put back.
+  // The same if the next installer uninstalls first.
   await interrupt();
   await uninstallFirst();
   assert.ok(!has("synapse.exe") && has("synapse.old/synapse.exe"));
   await fail();
-  assert.ok(has(note));
+  assert.ok(!has(note));
   const app = await launch();
   assert.equal(await version(app), older);
   assert.ok(await app.run(kept));
@@ -396,29 +462,52 @@ test("a folder of something else is left alone", async () => {
     [note],
   ]) {
     const theirs = await mkdtemp(join(folder, "theirs-"));
-    for (const name of names) {
-      await mkdir(dirname(join(theirs, name)), { recursive: true });
-      await writeFile(join(theirs, name), "mine");
-    }
-    assert.equal(await install(older, theirs), 2, names.join(", "));
-    const left = await readdir(theirs, {
-      recursive: true,
-      withFileTypes: true,
-    });
-    assert.equal(left.filter((x) => x.isFile()).length, names.length);
-    for (const name of names)
-      assert.equal(await readFile(join(theirs, name), "utf8"), "mine");
+    await put(theirs, names);
+    await refused(theirs, names, setup(older, theirs));
   }
+  // It is installed once. A second copy would leave the first one without an entry in Windows.
+  const second = join(folder, "second");
+  await refused(home, [], setup(newer, second));
+  assert.ok(!existsSync(second));
+  // Someone moved Synapse away. Windows still lists the folder, and it now has another
+  // project in it, together with a copy of the uninstaller.
+  const moved = `${home} moved`,
+    names = [...engine, "engine/mine.txt", "synapse.exe"];
+  await rename(home, moved);
+  try {
+    await put(home, names);
+    await refused(home, names, setup(older));
+    await copyFile(join(moved, "uninstall.exe"), uninstaller());
+    await refused(home, names, setup(older), inPlace(), uninstall);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rename(moved, home);
+  }
+});
+
+test("conversations in the engine folder are not deleted", async () => {
+  const database = "engine/data/synapse.sqlite",
+    settings = join(home, "synapse.json"),
+    before = await readFile(settings);
+  await put(home, [database]);
+  await refused(home, [database], setup(newer), inPlace(), uninstall);
+  // Synapse never puts them there itself.
+  const inside = dirname(join(home, database));
+  await writeFile(settings, JSON.stringify({ data: inside }));
+  const app = await launch();
+  assert.match(
+    await app.text(),
+    /could not start\s+The Synapse engine stopped\. Your data cannot be in/,
+  );
+  await app.exit();
+  await writeFile(settings, before);
+  assert.equal(await readFile(join(home, database), "utf8"), "mine");
+  await rm(inside, { recursive: true });
 });
 
 test("uninstalling removes everything except your data", async () => {
   await interrupt();
-  // Started like this, it goes on in a copy of itself and can delete everything.
-  const command = `"${join(home, "uninstall.exe")}" /S /DELETEAPPDATA`,
-    uninstaller = start(command);
-  assert.equal(await uninstaller.code, 0);
-  while (await running()) await sleep(200);
-  uninstaller.end();
+  await uninstall("/DELETEAPPDATA");
   assert.deepEqual(await readdir(home), ["synapse.json"]);
   // A data folder in another place stays, even if the application data is to go.
   assert.ok(existsSync(join(data, "synapse.sqlite")));
