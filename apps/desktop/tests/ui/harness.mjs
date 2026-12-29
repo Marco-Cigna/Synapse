@@ -264,16 +264,21 @@ export async function open(
     { env: { ...process.env, SYNAPSE_CONFIG: config } },
   );
   engine.stderr.pipe(process.stderr);
-  const edge = spawn(browser, [
-    "--headless=new",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${join(folder, "browser")}`,
-    "--no-first-run",
-    "--disable-extensions",
-    "--disable-background-networking",
-    "--disable-component-update",
-    "about:blank",
-  ]);
+  // A new profile copies browser sessions of this PC to the temporary folder.
+  const edge = spawn(
+    browser,
+    [
+      "--headless=new",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${join(folder, "browser")}`,
+      "--no-first-run",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "about:blank",
+    ],
+    { env: { ...process.env, TEMP: folder, TMP: folder } },
+  );
   const cdp = await connect(join(folder, "browser")),
     { targetId } = await cdp.send("Target.createTarget", {
       url: "about:blank",
