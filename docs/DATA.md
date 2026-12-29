@@ -54,7 +54,7 @@ Every change is [tested in both directions](../tools/rollback.py) against each e
 
 ## Uninstall
 
-Uninstalling removes the program and keeps your data. If you select **Delete the application data**, `%LOCALAPPDATA%\app.synapse.workspace` goes as well, with your conversations and the llama.cpp builds in it. A data folder in another place is never removed. Delete it yourself.
+Uninstalling removes the program and keeps your data. If you select **Also delete your conversations and settings**, the whole folder `%LOCALAPPDATA%\app.synapse.workspace` goes, with the llama.cpp builds and the worktrees in it. A data folder in another place is never removed. Delete it yourself.
 
 ## Changing what is stored
 

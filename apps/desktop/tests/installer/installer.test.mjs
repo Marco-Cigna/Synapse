@@ -23,6 +23,7 @@ import { connect, drive } from "../ui/harness.mjs";
 const run = promisify(execFile),
   source = process.env.SYNAPSE_REHEARSAL,
   product = "Synapse Rehearsal",
+  listing = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product}`,
   [older, newer] = (await readdir(source)).sort(),
   file = (version) => `${product}_${version}_x64-setup.exe`,
   { SystemRoot, SystemDrive, USERPROFILE } = process.env;
@@ -30,18 +31,23 @@ let folder, home, data, server, env;
 const answer = { status: 200 },
   started = [];
 
-/** Runs a command line on a hidden desktop. */
-function start(line) {
+/** Runs a command line on a hidden desktop. Collects an installer's pages by clicking. */
+function start(line, pages) {
   const child = spawn(
     process.env.SYNAPSE_PYTHON || "python",
-    ["-I", join(import.meta.dirname, "hidden.py"), line],
+    [
+      ...["-I", join(import.meta.dirname, "hidden.py"), line],
+      ...(pages ? ["click"] : []),
+    ],
     { env, stdio: ["pipe", "pipe", "inherit"] },
   );
   const lines = createInterface(child.stdout)[Symbol.asyncIterator]();
   const next = async () => {
     const { value, done } = await lines.next();
     assert.ok(!done, `This could not be started: ${line}`);
-    return Number(value);
+    if (!value.startsWith("[")) return Number(value);
+    pages.push(JSON.parse(value));
+    return next();
   };
   const pid = next(),
     program = { pid, code: pid.then(next), end: () => child.stdin.end() };
@@ -49,15 +55,22 @@ function start(line) {
   started.push(program);
   return program;
 }
-async function finish(line) {
-  const program = start(line);
+async function finish(line, pages) {
+  const program = start(line, pages);
   const code = await program.code;
   program.end();
   return code;
 }
-const setup = (version, target = home) =>
-  `"${join(source, version, file(version))}" /S /NS /D=${target}`;
+const setup = (version, target = home, how = "/S") =>
+  `"${join(source, version, file(version))}" ${how} /NS /D=${target}`;
 const install = (...choice) => finish(setup(...choice));
+/** Installs with what is already selected, and returns what each page said. */
+async function click(version) {
+  const pages = [];
+  assert.equal(await finish(setup(version, home, ""), pages), 0);
+  assert.equal(await running(), "", JSON.stringify(pages));
+  return pages;
+}
 const has = (name) => existsSync(join(home, name));
 const note = "unfinished-installation.txt";
 /** Ends the process of an update after it has put the old version aside. */
@@ -184,7 +197,7 @@ after(async () => {
 });
 
 test("a new PC needs nothing but the installer", async () => {
-  assert.equal(await install(older), 0);
+  assert.equal((await click(older)).length, 3);
   await writeFile(
     join(home, "synapse.json"),
     JSON.stringify({ data, cli: { claude: await clock(folder) } }),
@@ -294,6 +307,22 @@ test("going back keeps the data, even while the app is open", async () => {
   await app.exit();
 });
 
+test("clicking through replaces the other version in place", async () => {
+  for (const [version, found] of [
+    [newer, "An older version"],
+    [older, "A newer version"],
+  ]) {
+    // One page more than on a new PC, and none of the uninstaller.
+    const pages = await click(version);
+    assert.equal(pages.length, 4, JSON.stringify(pages));
+    for (const text of [found, "*Replace it (recommended)."])
+      assert.ok(pages[1].some((x) => x.startsWith(text)));
+    const { stdout } = await run("reg.exe", ["query", listing]);
+    assert.ok(stdout.includes(`DisplayVersion    REG_SZ    ${version}`));
+    assert.ok(!has(note) && !has("synapse.old") && has("synapse.json"));
+  }
+});
+
 test("an update that cannot finish leaves the old version working", async () => {
   // Another program, such as a virus scanner, has a file of the engine open.
   const lock = spawn(
@@ -393,9 +422,7 @@ test("uninstalling removes everything except your data", async () => {
   assert.deepEqual(await readdir(home), ["synapse.json"]);
   // A data folder in another place stays, even if the application data is to go.
   assert.ok(existsSync(join(data, "synapse.sqlite")));
-  for (const key of [
-    `Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product}`,
-    `Synapse contributors\\${product}`,
-  ])
-    await assert.rejects(run("reg.exe", ["query", `HKCU\\Software\\${key}`]));
+  const settings = `HKCU\\Software\\Synapse contributors\\${product}`;
+  for (const key of [listing, settings])
+    await assert.rejects(run("reg.exe", ["query", key]));
 });

@@ -13,6 +13,21 @@ Var Old
 Var Listed
 Var Noted
 
+!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your Windows account. It needs no administrator rights.$\r$\n$\r$\nPython and llama.cpp are included. Models and the Codex, Claude Code and Antigravity CLIs are not. ${PRODUCTNAME} uses the ones on your PC.$\r$\n$\r$\nClick Next to continue."
+
+; Replacing in place is selected first, because it keeps the old version until the new one is
+; complete. The macro comes after the page that asks, so its variables are known there.
+!define MUI_CUSTOMFUNCTION_GUIINIT ReplaceInPlace
+!macro NSIS_HOOK_PREFINISHPAGE
+  !undef MUI_FINISHPAGE_NOAUTOCLOSE
+  Function ReplaceInPlace
+    ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ${If} $R0 != "${VERSION}"
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
+  FunctionEnd
+!macroend
+
 !macro Remove path
   ; The engine needs a moment to stop after the window has closed.
   StrCpy $R0 0

@@ -69,7 +69,7 @@ The Microsoft Store is another [free way](https://learn.microsoft.com/en-us/wind
    .venv\Scripts\python tools\rehearse.py
    ```
 
-   The rehearsal builds two versions under another name. It installs the first, updates it from inside the app, goes back, makes an update fail and uninstalls. It leaves your own Synapse alone and takes about five minutes.
+   The rehearsal builds two versions under another name. It clicks through the installer of the first, updates it from inside the app and by hand, goes back, makes an update fail and uninstalls. It leaves your own Synapse alone and takes about five minutes.
 3. Merge the branch. Tag the merged commit and push the tag:
 
    ```powershell
@@ -100,3 +100,5 @@ Publish a fixed version with a higher number. Deleting the release only stops ne
 | Visual C++ runtime files for llama.cpp | The Visual Studio build tools on the PC that builds |
 
 To update Python or llama.cpp, change the address and checksum in `downloads.json`. The build stops if a program needs a library that a clean Windows does not have, or if a [licence text](../tools/licences) is missing.
+
+The installer's pages come from Tauri. [installer.english.nsh](../apps/desktop/src-tauri/installer.english.nsh) replaces all of their texts, so after an update of Tauri, add the ones that are new.
