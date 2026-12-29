@@ -183,6 +183,13 @@ class QuotaTests(unittest.TestCase):
                 self.assertEqual(len(self.commands), 1)
                 self.launch.assert_not_called()
 
+    def test_a_cloud_sign_in_is_refused_and_says_why(self):
+        cloud = dict(loggedIn=True, authMethod="third_party", apiProvider="bedrock")
+        self.account = dict(claude=json.dumps(cloud).encode())
+        found = agents.check("claude", include_version=False)
+        self.assertFalse(found["ready"])
+        self.assertIn("cloud provider", found["status"])
+
     def test_a_plan_without_limits_is_not_an_error(self):
         empty = dict(rateLimits=dict(primary=None, secondary=None))
         for name, report in (

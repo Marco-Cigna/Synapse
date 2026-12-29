@@ -100,7 +100,7 @@ def check(name, *, include_version=True):
             else ""
         )
         # Say which kind of sign-in will be used, because they are billed differently.
-        how, plan = "", True
+        how, plan, fault = "", True, "Check account sign-in"
         if name == "codex":
             r = probe(name, "login", "status")
             ok = r.returncode == 0
@@ -109,7 +109,11 @@ def check(name, *, include_version=True):
         elif name == "claude":
             r = probe(name, "auth", "status", "--json")
             s = json.loads(r.stdout or b"{}")
-            ok = s.get("loggedIn") and s.get("apiProvider") == "firstParty"
+            ok = s.get("loggedIn")
+            if ok and s.get("apiProvider") != "firstParty":
+                # Restricted mode ignores the settings that lead to a cloud provider.
+                ok = False
+                fault = "Sign in to Anthropic. Synapse cannot use a cloud provider"
             plan = s.get("authMethod") == "claude.ai"
             how = " · Claude plan" if plan else " · API billing"
         else:
@@ -118,7 +122,7 @@ def check(name, *, include_version=True):
             "version": version,
             "ready": bool(ok),
             "plan": plan,
-            "status": "Signed in" + how if ok else "Check account sign-in",
+            "status": "Signed in" + how if ok else fault,
         }
     except (OSError, ValueError, subprocess.SubprocessError):
         return {"ready": False, "status": "CLI missing or sign-in unavailable"}
