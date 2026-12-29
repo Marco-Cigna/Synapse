@@ -1,10 +1,12 @@
 """Run one command line on a desktop that is not visible.
 
 Prints the process ID, and the exit code when the program ends. What it started may go on
-there until standard input closes. A number as the second argument is for an installer. It
-selects the default button that many times and prints what each page said, with a star before
-the option that was selected. It clears every box, so that the installer does not open the
-app."""
+there until standard input closes.
+
+For an installer, the second argument lists a text for each expected page. Prints what each
+page says, with a star before the option that is selected, and selects the default button of
+an expected page. Any other page ends the installer. An empty list only prints. Clears every
+box, so that the installer does not open the app."""
 
 import ctypes
 import json
@@ -16,6 +18,7 @@ from ctypes import wintypes as w
 COUNTS = "x y width height columns rows fill flags".split()
 WM_GETTEXT, WM_COMMAND, BM_GETCHECK, BM_SETCHECK = 0xD, 0x111, 0xF0, 0xF1
 GWL_STYLE, BS_AUTOCHECKBOX = -16, 3
+UNEXPECTED = 3
 
 
 class Startup(ctypes.Structure):
@@ -58,8 +61,8 @@ def read(window):
     return [(control.value, label(control)) for control in controls]
 
 
-def turn(pages, clicks):
-    """Print a page that is new and complete, then select its button."""
+def turn(pages, expected):
+    """Print a page that is new and complete. Select its button if it is the expected one."""
     for window in windows(user.EnumDesktopWindows, desktop):
         page = read(window)
         # A page that is still changing would leave the click to the page after it.
@@ -70,10 +73,13 @@ def turn(pages, clicks):
         for number in 1, 2:
             button = w.HWND(user.GetDlgItem(window, number))
             if user.IsWindowEnabled(button):
-                pages.append(page)
-                print(json.dumps([text for _, text in page if text]), flush=True)
-                if len(pages) <= clicks:
+                texts = [text for _, text in page if text]
+                print(json.dumps(texts), flush=True)
+                if len(pages) < len(expected) and expected[len(pages)] in texts:
                     user.PostMessageW(window, WM_COMMAND, number, button)
+                elif expected:
+                    kernel.TerminateProcess(w.HANDLE(process.process), UNEXPECTED)
+                pages.append(page)
                 return
 
 
@@ -94,11 +100,11 @@ if not kernel.CreateProcessW(
     raise ctypes.WinError(ctypes.get_last_error())
 print(process.id, flush=True)
 code, pages = w.DWORD(), []
-clicks = int(sys.argv[2]) if sys.argv[2:] else None
+expected = json.loads(sys.argv[2]) if sys.argv[2:] else None
 while kernel.WaitForSingleObject(
-    w.HANDLE(process.process), -1 if clicks is None else 100
+    w.HANDLE(process.process), -1 if expected is None else 100
 ):
-    turn(pages, clicks)
+    turn(pages, expected)
 kernel.GetExitCodeProcess(w.HANDLE(process.process), ctypes.byref(code))
 print(code.value, flush=True)
 sys.stdin.read()

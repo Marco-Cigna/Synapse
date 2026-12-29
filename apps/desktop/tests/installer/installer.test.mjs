@@ -34,13 +34,13 @@ let folder, home, data, server, env;
 const answer = { status: 200 },
   started = [];
 
-/** Runs a command line on a hidden desktop. Collects an installer's pages by clicking. */
-function start(line, pages, clicks = 99) {
+/** Runs a command line on a hidden desktop. Clicks only on the expected pages of an installer. */
+function start(line, expected, pages = []) {
   const child = spawn(
     process.env.SYNAPSE_PYTHON || "python",
     [
       ...["-I", join(import.meta.dirname, "hidden.py"), line],
-      ...(pages ? [String(clicks)] : []),
+      ...(expected ? [JSON.stringify(expected)] : []),
     ],
     { env, stdio: ["pipe", "pipe", "inherit"] },
   );
@@ -58,8 +58,8 @@ function start(line, pages, clicks = 99) {
   started.push(program);
   return program;
 }
-async function finish(line, pages) {
-  const program = start(line, pages);
+async function finish(line, expected, pages) {
+  const program = start(line, expected, pages);
   const code = await program.code;
   program.end();
   return code;
@@ -70,13 +70,11 @@ const install = (...choice) => finish(setup(...choice));
 /** Installs with what is already selected. Only these pages may appear. */
 async function click(version, ...titles) {
   const pages = [],
-    code = await finish(setup(version, home, ""), pages),
+    code = await finish(setup(version, home, ""), titles, pages),
     said = JSON.stringify(pages);
   assert.equal(code, 0, said);
   assert.equal(await running(), "", said);
   assert.equal(pages.length, titles.length, said);
-  for (const [i, title] of titles.entries())
-    assert.ok(pages[i].includes(title), said);
   return pages;
 }
 const welcome = `Welcome to ${product} Setup`,
@@ -376,15 +374,13 @@ test("nothing else changes the installation while a setup is open", async () => 
   // Whoever starts the installer twice has two windows. The second would not know
   // what the first one did.
   const open = [],
-    first = start(setup(newer, home, ""), open, 0);
+    first = start(setup(newer, home, ""), [], open);
   while (!open.length) await sleep(100);
   assert.ok(open[0].includes(welcome));
-  await refused(home, [], setup(newer), uninstall, async () => {
-    const pages = [],
-      code = await finish(setup(newer, home, ""), pages);
-    assert.match(pages.flat().join(), /is already being installed or removed/);
-    return code;
-  });
+  const busy = `${product} is already being installed or removed. Finish that first.`;
+  await refused(home, [], setup(newer), uninstall, () =>
+    finish(setup(newer, home, ""), [busy]),
+  );
   process.kill(await first.pid);
   await first.code;
   first.end();
