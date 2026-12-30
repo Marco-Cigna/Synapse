@@ -27,22 +27,35 @@ def same(one, other):
         return False
 
 
+def follow(path):
+    """Where a folder really is, or None if there is none. Windows can also hide one."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        pass
+    try:
+        return Path(os.path.realpath(path))
+    except OSError:
+        return path
+
+
 def storage(chosen):
     """The data folder. It cannot be in engine or synapse.old, which updates delete."""
     path = Path(os.path.abspath(chosen))
     # A link anywhere on the way can lead there, or away from there.
     for way in (*reversed(path.parents), path):
-        try:
-            real = Path(os.path.realpath(way))
-        except OSError:
-            real = way
-        for folder in (way, real, *real.parents):
+        real = follow(way)
+        for folder in (way, real, *real.parents) if real else (way,):
             old = folder.name.lower() == "synapse.old" and same(folder.parent, PROGRAM)
-            if old or same(folder, ENGINE):
+            if old or real and same(folder, ENGINE):
                 raise ValueError(
                     f"Your data cannot be in {path}, because updates delete {folder}."
                     ' Move it to another folder and change "data" in synapse.json.'
                 )
+        if not real:
+            break
     return Path(chosen)
 
 
