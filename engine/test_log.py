@@ -1039,19 +1039,23 @@ class LogTests(unittest.TestCase):
                     which,
                     str(mdir),
                 ]
-                cancel = threading.Event()
-                timer = threading.Timer(0.25, cancel.set)
-                timer.start()
-                t0 = time.perf_counter()
-                try:
-                    with CliProcess(
-                        cmd, str(self.root), inference.cleanenv(), 10, program="claude"
-                    ) as proc:
-                        list(proc.one_shot("hi", cancel))
-                finally:
-                    timer.cancel()
-                elapsed = time.perf_counter() - t0
-                self.assertTrue(cancel.is_set())
+                cancel, stopped = threading.Event(), []
+
+                def stop_once_started(started=mdir / "helper.started"):
+                    end = time.monotonic() + 8
+                    while not started.exists() and time.monotonic() < end:
+                        time.sleep(0.01)
+                    stopped.append(time.perf_counter())
+                    cancel.set()
+
+                stopper = threading.Thread(target=stop_once_started)
+                stopper.start()
+                with CliProcess(
+                    cmd, str(self.root), inference.cleanenv(), 10, program="claude"
+                ) as proc:
+                    list(proc.one_shot("hi", cancel))
+                stopper.join()
+                elapsed = time.perf_counter() - stopped[0]
                 self.assertLess(elapsed, 2.5, f"Stop blocked {elapsed:.2f}s on {which}")
                 self.assertTrue((mdir / "helper.started").exists())
                 self.assertFalse(
