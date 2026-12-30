@@ -310,6 +310,25 @@ Var Link
   ${LoopUntil} $R0 > 20
 !macroend
 
+; Waits until nothing keeps the installer from writing over the program. $R0 is above 20 if
+; that takes too long.
+!macro WaitForProgram
+  SetFileAttributes "${PROGRAM}" NORMAL
+  StrCpy $R0 0
+  ${DoWhile} ${FileExists} "${PROGRAM}"
+    System::Call 'kernel32::CreateFileW(w "${PROGRAM}", i 0x40000000, i 1, p 0, i 3, i 0, p 0) p .R5'
+    ${If} $R5 <> -1
+      System::Call 'kernel32::CloseHandle(p R5)'
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+    IntOp $R0 $R0 + 1
+    ${If} $R0 > 20
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
+!macroend
+
 !macro FinishCleanup
   !insertmacro RemoveOld
   ${IfNot} ${FileExists} "${OLD}"
@@ -329,9 +348,12 @@ Var Link
     StrCpy $R1 "The old version could not be copied. Check that the disk has room, then start this again."
   ${Else}
     StrCpy $R1 "${IN_USE}"
-    !insertmacro Move "${ENGINE}" "${OLD}\engine"
-    ${IfNot} ${FileExists} "${ENGINE}"
-      StrCpy $Old "kept"
+    !insertmacro WaitForProgram
+    ${If} $R0 <= 20
+      !insertmacro Move "${ENGINE}" "${OLD}\engine"
+      ${IfNot} ${FileExists} "${ENGINE}"
+        StrCpy $Old "kept"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   ${If} $Old != "kept"
@@ -412,6 +434,7 @@ FunctionEnd
 Function .onInstFailed
   ${If} $Old == "kept"
     !insertmacro Remove "${ENGINE}"
+    !insertmacro WaitForProgram
     ClearErrors
     CopyFiles /SILENT "${OLD}\synapse.exe" "$INSTDIR"
     ${If} ${Errors}

@@ -115,6 +115,21 @@ async function interrupt() {
   assert.ok(has(note));
 }
 
+/** Another program, such as a virus scanner, has a file of Synapse open. */
+async function whileOpen(name, act) {
+  const { exe, args, options } = buildLockHelperSpec(
+      workspace,
+      join(workspace.home, name),
+    ),
+    lock = await tracker.spawnHelper(exe, args, options);
+  try {
+    await waitForLockReady(lock, { expectedLine: "open", timeoutMs: 10_000 });
+    await act();
+  } finally {
+    await tracker.terminateHelper(lock, 8000);
+  }
+}
+
 const uninstaller = () => join(workspace.home, "uninstall.exe");
 /** The uninstaller as an installer runs it, which waits for the result. */
 const inPlace = () => `"${uninstaller()}" /S _?=${workspace.home}`;
@@ -562,22 +577,10 @@ guardedTest(
 guardedTest(
   "an update that cannot finish leaves the old version working",
   async () => {
-    // Another program, such as a virus scanner, has a file of the engine open.
-    const lockSpec = buildLockHelperSpec(
-      workspace,
-      join(workspace.home, "engine/worker.py"),
-    );
-    const lock = await tracker.spawnHelper(
-      lockSpec.exe,
-      lockSpec.args,
-      lockSpec.options,
-    );
-    try {
-      await waitForLockReady(lock, { expectedLine: "open", timeoutMs: 10_000 });
-      await refused(workspace.home, [], setup(inputs.newer), uninstall);
-    } finally {
-      await tracker.terminateHelper(lock, 8000);
-    }
+    for (const name of ["engine/worker.py", "synapse.exe"])
+      await whileOpen(name, () =>
+        refused(workspace.home, [], setup(inputs.newer), uninstall),
+      );
     const alone = async () =>
       assert.ok(
         !has("synapse.old"),
@@ -730,6 +733,15 @@ guardedTest("conversations in the engine folder are not deleted", async () => {
 });
 
 guardedTest("uninstalling removes everything except your data", async () => {
+  // If only the uninstaller stays, the next installer still knows whose it is.
+  await whileOpen("uninstall.exe", uninstall);
+  assert.deepEqual((await readdir(workspace.home)).sort(), [
+    "synapse.json",
+    note,
+    "uninstall.exe",
+  ]);
+  assert.equal(await install(inputs.older), 0);
+  assert.ok(!has(note));
   await interrupt();
   const untouched = await link();
   // The box deletes these two folders. The app must have used the ones of this test.
