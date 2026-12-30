@@ -1343,7 +1343,8 @@ function isEmptySyncSkeletonFile(rel, isDir, size) {
   if (parts.length !== 2 || parts[0] !== "LevelDB") return false;
   if (EMPTY_SYNC_LEVELDB_NAMES.has(base)) return size <= 1024;
   if (/^(MANIFEST-\d+|\d+\.log)$/.test(base)) return size <= 1024;
-  return false;
+  // Opening an empty database again moves its only entry, the schema, into a table.
+  return /^\d+\.ldb$/.test(base) && size <= 200;
 }
 
 /** Counts account, sync, bookmark and non-local history markers without reading values. */
@@ -1609,7 +1610,7 @@ export async function inspectBrowserProfile(
                 if (!table) return { total: 0, non_local: 0 };
                 return db
                   .prepare(
-                    "SELECT COUNT(*) AS total, SUM(CASE WHEN url NOT LIKE 'http://127.0.0.1:%' AND url <> 'about:blank' THEN 1 ELSE 0 END) AS non_local FROM urls",
+                    "SELECT COUNT(*) AS total, SUM(CASE WHEN url NOT LIKE 'http://127.0.0.1:%' AND url NOT LIKE 'http://tauri.localhost/%' AND url <> 'about:blank' THEN 1 ELSE 0 END) AS non_local FROM urls",
                   )
                   .get();
               } finally {

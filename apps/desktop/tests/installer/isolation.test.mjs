@@ -77,7 +77,7 @@ async function writeCleanSyntheticProfile(
   const db = new DatabaseSync(join(ebWebViewDir, "Default", "History"));
   db.exec("CREATE TABLE urls (url TEXT);");
   db.exec(
-    "INSERT INTO urls VALUES ('http://127.0.0.1:47613/'), ('about:blank');",
+    "INSERT INTO urls VALUES ('http://tauri.localhost/'), ('about:blank');",
   );
   if (nonLocalUrl) {
     db.prepare("INSERT INTO urls VALUES (?)").run(nonLocalUrl);

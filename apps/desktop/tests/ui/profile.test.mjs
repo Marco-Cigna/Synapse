@@ -99,12 +99,22 @@ test(
       join(cleanDir, "Default", "Sync Data", "LevelDB", "CURRENT"),
       "MANIFEST-000002\n",
     );
+    const table = join(cleanDir, "Default", "Sync Data", "LevelDB/000005.ldb");
+    await writeFile(table, "x".repeat(200));
     const cleanDb = new DatabaseSync(join(cleanDir, "Default", "History"));
     cleanDb.exec(
-      "CREATE TABLE urls (url TEXT); INSERT INTO urls VALUES ('http://127.0.0.1:43210/'), ('about:blank');",
+      "CREATE TABLE urls (url TEXT); INSERT INTO urls VALUES ('http://127.0.0.1:43210/'), ('http://tauri.localhost/'), ('about:blank');",
+    );
+    await assertProfileSignedOut(cleanDir);
+    await writeFile(table, "x".repeat(201));
+    cleanDb.exec(
+      "INSERT INTO urls VALUES ('http://tauri.localhost.example.invalid/')",
     );
     cleanDb.close();
-    await assertProfileSignedOut(cleanDir);
+    await assert.rejects(
+      () => assertProfileSignedOut(cleanDir),
+      /Sync Data shows sync activity \(1 .*History has 1 non-local URL/,
+    );
 
     const signedDir = join(root, "signed");
     await mkdir(join(signedDir, "Default", "Sync Data", "Logs"), {
