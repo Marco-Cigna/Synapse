@@ -76,11 +76,11 @@ Close Synapse and back up your data separately before updating or uninstalling. 
 - `%LOCALAPPDATA%\app.synapse.workspace`, which holds the default data folder with its log and worktrees, and the llama.cpp builds
 - `%APPDATA%\app.synapse.workspace`
 
-A data folder anywhere else stays, with the `synapse.log` in it, and so does whatever a link leads to. Delete those yourself.
+A data folder anywhere else stays, with the `synapse.log` in it, and so does whatever a link leads to. Delete those yourself. The installer does not put the program into either of the two folders above.
 
 Keep your own files out of the program folder. An update or an ordinary uninstall deletes everything in its `engine` folder. Both stop if they find a Synapse database there.
 
-The installer and the uninstaller recognise Synapse's own files by `updates-replace-this-folder.txt` in the `engine` folder. Without it they change nothing and say so. If the files really are Synapse's, delete `engine` yourself, then uninstall Synapse and install it again. Your data stays.
+The installer and the uninstaller recognise Synapse's own files by `updates-replace-this-folder.txt` in the `engine` folder. After an interruption they also accept `unfinished-installation.txt` in the program folder. Without either file they change nothing and say so. If the files really are Synapse's, first move everything of your own out of `engine` and `synapse.old`, such as a data folder. Then delete these two, uninstall Synapse and install it again. Data outside them stays.
 
 A build from source uses the same default data, so deleting that data affects it too. To remove such a build, first move or back up any data under its program folder. Delete that program folder and remove the desktop shortcut only if its target points to that copy.
 

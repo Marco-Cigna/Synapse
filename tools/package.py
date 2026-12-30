@@ -160,12 +160,13 @@ def check_private(files, folders):
 
 
 def check_paths(files):
-    """Windows allows 259 characters, also where the installer keeps the old version."""
+    """Windows allows 259 UTF-16 units, also where the installer keeps the old version."""
     hooks = (APP / "src-tauri/installer.nsh").read_text("utf8")
     limit = int(re.search(r"!define FOLDER_LIMIT (\d+)", hooks)[1])
     room = 259 - limit - len("/synapse.old/unused/")
     for file in files:
-        if len(name := str(file.relative_to(STAGE))) > room:
+        name = str(file.relative_to(STAGE))
+        if len(name.encode("utf-16-le")) // 2 > room:
             raise SystemExit(
                 f"{name} is too long. Lower FOLDER_LIMIT in installer.nsh."
             )
