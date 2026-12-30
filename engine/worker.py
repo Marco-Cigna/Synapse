@@ -5,7 +5,7 @@ import os, sys, threading, time, json, itertools, sqlite3, uuid
 from contextlib import closing
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).absolute().parent))
 os.environ.update(
     LANGSMITH_TRACING="false",
     LANGCHAIN_TRACING="false",

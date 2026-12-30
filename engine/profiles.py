@@ -16,24 +16,33 @@ def machine():
 MACHINE = machine()
 HOME = Path(os.environ["LOCALAPPDATA"]) / "app.synapse.workspace"
 ENGINE = Path(__file__).resolve().parent
+# The folder with synapse.exe. The engine folder in it may be a link to another place.
+PROGRAM = Path(os.path.abspath(__file__)).parent.parent
+
+
+def same(one, other):
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
 
 
 def storage(chosen):
     """The data folder. It cannot be in engine or synapse.old, which updates delete."""
-    path, installed = Path(os.path.abspath(chosen)), ENGINE.parent
-    reserved = ENGINE.name.lower(), "synapse.old"
+    path = Path(os.path.abspath(chosen))
     # A link anywhere on the way can lead there, or away from there.
     for way in (*reversed(path.parents), path):
-        found = os.path.exists(way)
-        real = way.resolve() if found else way
+        try:
+            real = Path(os.path.realpath(way))
+        except OSError:
+            real = way
         for folder in (way, real, *real.parents):
-            if folder.name.lower() in reserved and folder.parent.samefile(installed):
+            old = folder.name.lower() == "synapse.old" and same(folder.parent, PROGRAM)
+            if old or same(folder, ENGINE):
                 raise ValueError(
                     f"Your data cannot be in {path}, because updates delete {folder}."
                     ' Move it to another folder and change "data" in synapse.json.'
                 )
-        if not found:
-            break
     return Path(chosen)
 
 

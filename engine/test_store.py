@@ -210,16 +210,19 @@ class VersionTests(StoreTests):
 
     def test_an_update_never_deletes_the_folder_with_the_data(self):
         engine, elsewhere = self.root / "engine", self.root / "elsewhere"
-        for folder in (engine / "deep", elsewhere / "engine"):
+        old = self.root / "synapse.old"
+        for folder in (engine / "deep", elsewhere / "engine", old):
             folder.mkdir(parents=True)
         for link, target in (
             (self.root / "to-engine", engine),
             (self.root / "to-deep", engine / "deep"),
             (engine / "to-elsewhere", elsewhere),
+            (self.root / "to-old", old),
         ):
             _winapi.CreateJunction(str(target), str(link))
+        old.rmdir()
         before = sorted(self.root.rglob("*"))
-        with patch.object(profiles, "ENGINE", engine.resolve()):
+        with patch.multiple(profiles, ENGINE=engine.resolve(), PROGRAM=self.root):
             for folder in (
                 engine,
                 engine / "data",
@@ -230,8 +233,9 @@ class VersionTests(StoreTests):
                 self.root / "to-engine/data",
                 self.root / "to-deep/data",
                 engine / "to-elsewhere",
-                self.root / "synapse.old",
+                old,
                 self.root / "Synapse.OLD/engine/data",
+                self.root / "to-old/data",
             ):
                 with (
                     self.subTest(folder),
@@ -246,6 +250,70 @@ class VersionTests(StoreTests):
             ):
                 self.assertEqual(profiles.storage(folder), folder)
         self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_a_linked_engine_folder_does_not_hide_where_the_program_is(self):
+        app, far = self.root / "app", self.root / "far"
+        for folder in (app, far / "build"):
+            folder.mkdir(parents=True)
+        _winapi.CreateJunction(str(far / "build"), str(app / "engine"))
+        _winapi.CreateJunction(str(app), str(self.root / "to-app"))
+        engine = (far / "build").resolve()
+        with patch.multiple(profiles, ENGINE=engine, PROGRAM=app):
+            for folder in (
+                app / "engine/data",
+                far / "build/data",
+                app / "synapse.old/unused/data",
+                self.root / "to-app/synapse.old/data",
+            ):
+                with (
+                    self.subTest(folder),
+                    self.assertRaisesRegex(ValueError, "updates delete"),
+                ):
+                    profiles.storage(folder)
+            for folder in (
+                app / "data",
+                far / "data",
+                far / "synapse.old/data",
+                far / "engine/data",
+            ):
+                self.assertEqual(profiles.storage(folder), folder)
+
+    def test_the_engine_knows_its_program_folder_through_a_link(self):
+        app, config = self.root / "app", self.root / "synapse.json"
+        app.mkdir()
+        _winapi.CreateJunction(str(ENGINE), str(app / "engine"))
+        config.write_text(json.dumps({"data": str(app / "synapse.old/unused")}))
+        run = subprocess.run(
+            [sys.executable, "-I", "-X", "utf8", str(app / "engine/worker.py")],
+            env={**os.environ, "SYNAPSE_CONFIG": str(config)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("because updates delete", run.stderr.strip().splitlines()[-1])
+
+    def test_a_folder_that_windows_does_not_show_can_still_lead_to_the_engine(self):
+        engine, hidden = self.root / "engine", self.root / "locked/hidden"
+        for folder in (engine, hidden):
+            folder.mkdir(parents=True)
+        _winapi.CreateJunction(str(engine), str(hidden / "link"))
+
+        def access(folder, *change):
+            command = ["icacls", str(folder), *change]
+            subprocess.run(command, check=True, capture_output=True)
+
+        # Without both, Windows still tells what is there.
+        for folder, right in ((hidden, "RA"), (hidden.parent, "RD")):
+            access(folder, "/deny", f"*S-1-1-0:({right})")
+            self.addCleanup(access, folder, "/remove:d", "*S-1-1-0")
+        self.assertFalse(os.path.exists(hidden))
+        with (
+            patch.multiple(profiles, ENGINE=engine.resolve(), PROGRAM=self.root),
+            self.assertRaisesRegex(ValueError, "updates delete"),
+        ):
+            profiles.storage(hidden / "link/data")
 
     def test_settings_from_a_newer_synapse_open_but_cannot_be_saved(self):
         db = self.open()
