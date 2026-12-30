@@ -2104,30 +2104,38 @@ export async function open(
             // A new browser saves its settings when it closes. Ended before that, its profile
             // could not be checked and would stay behind. A slow PC gets more time.
             const running = () =>
-              edge?.pid &&
+              edge?.launcher &&
+              edge.pid &&
               edge.exitCode === null &&
               edge.signalCode === null &&
               !edge.launcherExitedEarly;
-            const has = (...names) => existsSync(join(browserDir, ...names));
+            const saved = (...names) => existsSync(join(browserDir, ...names));
             if (
               browserDir &&
               running() &&
-              has("Local State") &&
-              !has("Default", "Preferences")
+              !(saved("Local State") && saved("Default", "Preferences"))
             ) {
-              const bound = delay(4000).then(() => {
-                throw Error("Browser shutdown bounded");
+              let timer;
+              const bound = new Promise((_, reject) => {
+                timer = setTimeout(
+                  () => reject(Error("Browser shutdown bounded")),
+                  8000,
+                );
               });
               bound.catch(() => {});
+              let late;
               try {
-                const late = await connect(browserDir, 4, {
+                late = await connect(browserDir, 8, {
                   abortError: () =>
                     running() ? null : Error("Browser closed"),
                   waitAbort: bound,
                 });
                 await late.closeBrowser(2000);
-                late.close();
-              } catch {}
+              } catch {
+              } finally {
+                clearTimeout(timer);
+                late?.close();
+              }
               await waitExit(edge, 6000);
             }
             timings.edgeGraceMs = Date.now() - tGrace;

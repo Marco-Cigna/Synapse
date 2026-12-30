@@ -403,7 +403,8 @@ test(
         const stageMs = Math.round(performance.now() - stageStart);
         if (stage.name !== "page never shows .shell") {
           assert.ok(
-            stageMs < 20_000,
+            stageMs <
+              (stage.name === "engine exits on start" ? 30_000 : 20_000),
             `${stage.name} (${useT ? "t" : "null"}) took ${stageMs}ms (${JSON.stringify(closeTimings)})`,
           );
         } else {
@@ -483,8 +484,8 @@ test(
 
     const totalSec = (performance.now() - started) / 1000;
     assert.ok(
-      totalSec < 20,
-      `All 6 failure stages took ${totalSec.toFixed(1)}s (limit 20s)`,
+      totalSec < 30,
+      `All 6 failure stages took ${totalSec.toFixed(1)}s (limit 30s)`,
     );
   },
 );
