@@ -1,12 +1,13 @@
 ; The engine folder is replaced as a whole, so that no file of another version stays in it.
 ; The old version waits in synapse.old until the new one is complete. After an interruption
 ; the next installer finds it there.
-; The uninstaller first moves the engine there too. Windows refuses that while a file is open,
-; so everything goes or nothing. Only a program that still runs can stay behind. Tauri's
+; The uninstaller first moves the engine and the program there too. Windows refuses that while a
+; file is open, so both go or both stay. Only what still runs can be left behind. Tauri's
 ; uninstaller deletes the files one by one and would reach through a link. After the move it
 ; finds none.
 
 !define PROGRAM "$INSTDIR\synapse.exe"
+!define UNINSTALLER "$INSTDIR\uninstall.exe"
 !define ENGINE "$INSTDIR\engine"
 !define OLD "$INSTDIR\synapse.old"
 !define UNUSED "${OLD}\unused"
@@ -23,7 +24,7 @@
 !define MARK_HINT "Leave this file here. It tells the installer that the folder is its own.$\r$\n"
 !define NOTE "unfinished-installation.txt"
 !define NOTE_TEXT "Installing, updating or removing ${PRODUCTNAME} in $R2 was interrupted. Start the installer or the uninstaller again."
-!define IN_USE "A program still uses ${ENGINE}. Close ${PRODUCTNAME}, its tests and every window that shows this folder, then start this again."
+!define IN_USE "A program still uses files in $INSTDIR. Close ${PRODUCTNAME}, its tests and every window that shows this folder, then start this again."
 !define OLD_STAYS "${OLD} could not be deleted. Close programs that use it or move it away, then start this again."
 
 AllowSkipFiles off
@@ -44,7 +45,9 @@ Var Link
   !undef MUI_FINISHPAGE_NOAUTOCLOSE
   Function OpenSetup
     !insertmacro OneAtATime
-    !insertmacro HoldLink
+    ; The page that asks removes this folder after uninstalling.
+    Call GetPreviousInstallLocation
+    !insertmacro HoldLink $PreviousInstallDir
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
     nsis_tauri_utils::SemverCompare "${VERSION}" $R0
     Pop $R0
@@ -116,6 +119,7 @@ Var Link
   ${IfNot} ${FileExists} "${OLD}\synapse.exe"
     !insertmacro Remove "${OLD}\engine"
     !insertmacro Remove "${UNUSED}"
+    !insertmacro Remove "${UNUSED}.exe"
     RMDir "${OLD}"
   ${EndIf}
 !macroend
@@ -145,30 +149,39 @@ Var Link
   ${EndIf}
 !macroend
 
-; Links and short names lead to the same folder. This puts its own name into $R2.
+; Links and short names lead to the same folder. This puts its own name into $R2. If Windows
+; does not tell the name, $R2 is the given one and $R1 is 0.
 !macro RealName folder
   System::Call 'kernel32::CreateFileW(w "${folder}", i 0, i 7, p 0, i 3, i 0x02000000, p 0) p .R0'
   System::Call 'kernel32::GetFinalPathNameByHandleW(p R0, w .R2, i ${NSIS_MAX_STRLEN}, i 0) i .R1'
   System::Call 'kernel32::CloseHandle(p R0)'
-  ${If} $R1 = 0
-    StrCpy $R2 "${folder}"
-  ${Else}
+  ${If} $R1 > 0
+  ${AndIf} $R1 < ${NSIS_MAX_STRLEN}
     StrCpy $R2 $R2 "" 4
+  ${Else}
+    StrCpy $R1 0
+    StrCpy $R2 "${folder}"
   ${EndIf}
 !macroend
 
 ; Sets $R0 to 0 if a folder is not a link.
 !macro IsLink folder
   System::Call 'kernel32::GetFileAttributesW(w "${folder}") i .R0'
+  ${If} $R0 = -1
+    StrCpy $R0 0
+  ${EndIf}
   IntOp $R0 $R0 & 0x400
 !macroend
 
 ; Someone may have moved the installation and put a link in its place. RMDir takes a link away
 ; even if the folder behind it is not empty. An open handle keeps it.
-!macro HoldLink
-  !insertmacro IsLink $INSTDIR
+!macro HoldLink folder
+  !insertmacro IsLink "${folder}"
   ${If} $R0 <> 0
-    System::Call 'kernel32::CreateFileW(w "$INSTDIR", i 0x80000000, i 3, p 0, i 3, i 0x02200000, p 0) p .R0'
+    System::Call 'kernel32::CreateFileW(w "${folder}", i 0x80000000, i 3, p 0, i 3, i 0x02200000, p 0) p .R0'
+    ${If} $R0 = -1
+      !insertmacro Stop "Nothing was changed. ${folder} is a link, and Windows does not let you open it. Check its permissions, then start this again."
+    ${EndIf}
     StrCpy $Link $R0
   ${EndIf}
 !macroend
@@ -240,20 +253,56 @@ Var Link
   ${EndIf}
 !macroend
 
-!macro WriteNote
+; The data folder. The program must not be in it when the box deletes it, because everything
+; that could undo or repeat that would go too.
+!macro RefuseIn data
+  StrCpy $R3 ""
+  ; A link in the data folder may lead to the program, and a link elsewhere into the data folder.
+  System::Call 'kernel32::GetLongPathNameW(w "$INSTDIR", w .R2, i ${NSIS_MAX_STRLEN})'
+  !insertmacro StartsWith $R2 "${data}"
+  !insertmacro RealName "${data}"
+  StrCpy $R5 $R2
   !insertmacro RealName $INSTDIR
-  ClearErrors
-  FileOpen $R1 "$INSTDIR\${NOTE}" w
-  FileWriteUTF16LE /BOM $R1 "${NOTE_TEXT}"
-  System::Call 'kernel32::FlushFileBuffers(p R1)'
-  FileClose $R1
+  !insertmacro StartsWith $R2 $R5
+  ${If} $R3 != ""
+    !ifdef __UNINSTALL__
+      !insertmacro Stop "Nothing was removed, because ${PRODUCTNAME} is in ${data}, together with your data. Leave the box empty. Afterwards you can delete that folder yourself."
+    !else
+      !insertmacro Stop "${PRODUCTNAME} keeps your data in ${data}. Choose another folder for the program."
+    !endif
+  ${EndIf}
 !macroend
 
-!macro MoveEngine to
+; Sets $R3 if a path is this folder or in it.
+!macro StartsWith path folder
+  StrCpy $R1 "${folder}\"
+  StrLen $R0 $R1
+  StrCpy $R0 "${path}\" $R0
+  ${If} $R0 == $R1
+    StrCpy $R3 "yes"
+  ${EndIf}
+!macroend
+
+; Nothing is moved or deleted before the whole note is on the disk.
+!macro WriteNote
+  !insertmacro RealName $INSTDIR
+  FileOpen $R1 "$INSTDIR\${NOTE}" w
+  FileWriteUTF16LE /BOM $R1 "${NOTE_TEXT}"
+  System::Call 'kernel32::FlushFileBuffers(p R1) i .R5'
+  FileClose $R1
+  !insertmacro Proof $INSTDIR $R3
+  ${If} $R5 = 0
+  ${OrIf} $R3 != "note"
+    Delete "$INSTDIR\${NOTE}"
+    !insertmacro Stop "Cannot write in $INSTDIR, so nothing was changed. Check that the disk has room and that you may write there, then start this again."
+  ${EndIf}
+!macroend
+
+!macro Move from to
   StrCpy $R0 0
   ${Do}
-    Rename "${ENGINE}" "${to}"
-    ${IfNot} ${FileExists} "${ENGINE}"
+    Rename "${from}" "${to}"
+    ${IfNot} ${FileExists} "${from}"
       ${ExitDo}
     ${EndIf}
     Sleep 500
@@ -280,7 +329,7 @@ Var Link
     StrCpy $R1 "The old version could not be copied. Check that the disk has room, then start this again."
   ${Else}
     StrCpy $R1 "${IN_USE}"
-    !insertmacro MoveEngine "${OLD}\engine"
+    !insertmacro Move "${ENGINE}" "${OLD}\engine"
     ${IfNot} ${FileExists} "${ENGINE}"
       StrCpy $Old "kept"
     ${EndIf}
@@ -304,7 +353,9 @@ Var Link
   ${If} $Ours == ""
     !insertmacro Refuse "${PROGRAM}"
     !insertmacro Refuse "${ENGINE}"
-    !insertmacro Refuse "$INSTDIR\uninstall.exe"
+    !insertmacro Refuse "${UNINSTALLER}"
+    !insertmacro RefuseIn "$LOCALAPPDATA\${BUNDLEID}"
+    !insertmacro RefuseIn "$APPDATA\${BUNDLEID}"
   ${EndIf}
   ${If} $Listed != ""
   ${AndIf} $Listed != $INSTDIR
@@ -315,10 +366,6 @@ Var Link
   !insertmacro CheckIfAppIsRunning "${PROGRAM}" "${PRODUCTNAME}"
   ${If} $Ours != "note"
     !insertmacro WriteNote
-    ${If} ${Errors}
-      Delete "$INSTDIR\${NOTE}"
-      !insertmacro Stop "Cannot write the installation note in $INSTDIR."
-    ${EndIf}
   ${EndIf}
   ${If} ${FileExists} "${OLD}\synapse.exe"
   ${AndIf} ${FileExists} "${OLD}\engine\worker.py"
@@ -337,6 +384,7 @@ Var Link
   ClearErrors
   FileOpen $R1 "$INSTDIR\${MARK}" w
   FileWrite $R1 "${MARK_TEXT}${MARK_HINT}"
+  System::Call 'kernel32::FlushFileBuffers(p R1)'
   FileClose $R1
   ${If} ${Errors}
     !insertmacro Stop "Cannot write in ${ENGINE}."
@@ -369,8 +417,8 @@ Function .onInstFailed
     ${If} ${Errors}
       StrCpy $Old "stuck"
     ${Else}
-      Rename "${OLD}\engine" "${ENGINE}"
-      ${If} ${Errors}
+      !insertmacro Move "${OLD}\engine" "${ENGINE}"
+      ${If} ${FileExists} "${OLD}\engine"
         StrCpy $Old "stuck"
       ${EndIf}
     ${EndIf}
@@ -382,8 +430,9 @@ Function .onInstFailed
   ${ElseIf} $Old == "none"
     !insertmacro Remove "${ENGINE}"
     ${IfNot} ${FileExists} "${ENGINE}"
-      Delete "${PROGRAM}"
-      ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+      !insertmacro Remove "${PROGRAM}"
+      ${IfNot} ${FileExists} "${PROGRAM}"
+      ${AndIfNot} ${FileExists} "${UNINSTALLER}"
         !insertmacro FinishCleanup
       ${EndIf}
     ${EndIf}
@@ -403,12 +452,23 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Undoes a move. If that fails too, $R1 says so.
+!macro PutBack from to
+  ${If} ${FileExists} "${from}"
+  ${AndIfNot} ${FileExists} "${to}"
+    !insertmacro Move "${from}" "${to}"
+    ${If} ${FileExists} "${from}"
+      StrCpy $R1 "$R1$\r$\n$\r$\n${from} could not be put back, so ${PRODUCTNAME} does not work now. Close programs that use it, then start this again or install ${PRODUCTNAME} again."
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   ; For "Uninstall it first", the installer runs this in $INSTDIR and still holds the mutex.
   ${If} $EXEDIR != $INSTDIR
     !insertmacro OneAtATime
   ${EndIf}
-  !insertmacro HoldLink
+  !insertmacro HoldLink $INSTDIR
   !insertmacro FindOurs
   ${If} $Listed != ""
   ${AndIf} $Listed != $INSTDIR
@@ -425,20 +485,29 @@ FunctionEnd
   !insertmacro RefuseLeftovers
   !insertmacro KeepData "${ENGINE}"
   !insertmacro KeepData "${OLD}"
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    !insertmacro RefuseIn "$LOCALAPPDATA\${BUNDLEID}"
+    !insertmacro RefuseIn "$APPDATA\${BUNDLEID}"
+  ${EndIf}
   !insertmacro CheckIfAppIsRunning "${PROGRAM}" "${PRODUCTNAME}"
-  ${If} ${FileExists} "${ENGINE}"
-    ${If} $Ours != "note"
-      !insertmacro WriteNote
-    ${EndIf}
-    CreateDirectory "${OLD}"
-    !insertmacro Remove "${UNUSED}"
-    StrCpy $R1 "${OLD_STAYS}"
-    ${IfNot} ${FileExists} "${UNUSED}"
-      StrCpy $R1 "${IN_USE}"
-      !insertmacro MoveEngine "${UNUSED}"
+  ${If} $Ours != "note"
+    !insertmacro WriteNote
+  ${EndIf}
+  CreateDirectory "${OLD}"
+  !insertmacro Remove "${UNUSED}"
+  !insertmacro Remove "${UNUSED}.exe"
+  StrCpy $R1 "${OLD_STAYS}"
+  ${IfNot} ${FileExists} "${UNUSED}"
+  ${AndIfNot} ${FileExists} "${UNUSED}.exe"
+    StrCpy $R1 "${IN_USE}"
+    !insertmacro Move "${ENGINE}" "${UNUSED}"
+    ${IfNot} ${FileExists} "${ENGINE}"
+      !insertmacro Move "${PROGRAM}" "${UNUSED}.exe"
     ${EndIf}
   ${EndIf}
   ${IfNot} ${FileExists} "${ENGINE}"
+  ${AndIfNot} ${FileExists} "${PROGRAM}"
     StrCpy $R1 ""
     ${If} $DeleteAppDataCheckboxState = 1
     ${AndIf} $UpdateMode <> 1
@@ -447,8 +516,9 @@ FunctionEnd
     ${EndIf}
   ${EndIf}
   ${If} $R1 != ""
-    ; The engine goes back, so the program still works.
-    Rename "${UNUSED}" "${ENGINE}"
+    ; Everything goes back, so the program still works.
+    !insertmacro PutBack "${UNUSED}" "${ENGINE}"
+    !insertmacro PutBack "${UNUSED}.exe" "${PROGRAM}"
     ${If} $Ours != "note"
       RMDir "${OLD}"
       ${IfNot} ${FileExists} "${OLD}"
@@ -461,6 +531,7 @@ FunctionEnd
   DetailPrint "Deleting files"
   SetDetailsPrint none
   !insertmacro Remove "${UNUSED}"
+  !insertmacro Remove "${UNUSED}.exe"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
@@ -469,17 +540,36 @@ FunctionEnd
   ${If} $EXEDIR != $INSTDIR
   ${OrIfNot} ${FileExists} "${OLD}\synapse.exe"
   ${OrIfNot} ${FileExists} "${OLD}\engine\worker.py"
-    !insertmacro FinishCleanup
+    StrCpy $R1 ""
+    !insertmacro RemoveOld
     ${If} ${FileExists} "${OLD}"
-      !insertmacro Say "${PRODUCTNAME} is removed, but Windows could not delete everything in ${OLD}. Delete that folder yourself."
+      StrCpy $R1 "${OLD}"
+    ${ElseIf} $EXEDIR != $INSTDIR
+      !insertmacro Remove "${UNINSTALLER}"
+      ${If} ${FileExists} "${UNINSTALLER}"
+        StrCpy $R1 "${UNINSTALLER}"
+      ${EndIf}
+    ${EndIf}
+    ; Without the note, the next installer would not know whose files these are.
+    ${If} $R1 == ""
+      Delete "$INSTDIR\${NOTE}"
+    ${Else}
+      !insertmacro Say "${PRODUCTNAME} is removed, but Windows could not delete $R1. Delete it yourself."
     ${EndIf}
   ${EndIf}
-  ; The folder behind a link goes first, and the link only if that worked.
   System::Call 'kernel32::CloseHandle(p $Link)'
-  !insertmacro RealName $INSTDIR
-  System::Call 'kernel32::RemoveDirectoryW(w "\\?\$R2") i .R0'
-  ${If} $R0 <> 0
+  !insertmacro IsLink $INSTDIR
+  ${If} $R0 = 0
     RMDir "$INSTDIR"
+  ${Else}
+    ; The folder behind a link goes first, and the link only if that worked.
+    !insertmacro RealName $INSTDIR
+    ${If} $R1 <> 0
+      System::Call 'kernel32::RemoveDirectoryW(w "\\?\$R2") i .R0'
+      ${If} $R0 <> 0
+        RMDir "$INSTDIR"
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   SetDetailsPrint both
 !macroend
