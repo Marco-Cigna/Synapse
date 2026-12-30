@@ -130,6 +130,20 @@ async function whileOpen(name, act) {
   }
 }
 
+/** Windows denies some rights to everyone. */
+async function whileDenied(rights, act) {
+  const everyone = "*S-1-1-0",
+    change = (path, ...how) =>
+      run(system32Exe("icacls.exe"), [path, ...how], { timeout: 15_000 });
+  try {
+    for (const [path, what] of rights)
+      await change(path, "/deny", `${everyone}:${what}`);
+    await act();
+  } finally {
+    for (const [path] of rights) await change(path, "/remove:d", everyone);
+  }
+}
+
 const uninstaller = () => join(workspace.home, "uninstall.exe");
 /** The uninstaller as an installer runs it, which waits for the result. */
 const inPlace = () => `"${uninstaller()}" /S _?=${workspace.home}`;
@@ -577,10 +591,17 @@ guardedTest(
 guardedTest(
   "an update that cannot finish leaves the old version working",
   async () => {
-    for (const name of ["engine/worker.py", "synapse.exe"])
-      await whileOpen(name, () =>
-        refused(workspace.home, [], setup(inputs.newer), uninstall),
-      );
+    const both = () =>
+      refused(workspace.home, [], setup(inputs.newer), uninstall);
+    await whileOpen("engine/worker.py", both);
+    // The installer closes a program that has synapse.exe open, but it cannot change this.
+    await whileDenied(
+      [
+        [workspace.home, "(DC)"],
+        [join(workspace.home, "synapse.exe"), "(WD,DE)"],
+      ],
+      both,
+    );
     const alone = async () =>
       assert.ok(
         !has("synapse.old"),
@@ -590,19 +611,9 @@ guardedTest(
     // The next try has to find the old version again. Its new program is in place, but
     // Windows refuses the folders of the new engine.
     const fail = async () => {
-      const everyone = "*S-1-1-0";
-      const icacls = system32Exe("icacls.exe");
-      const options = { timeout: 15_000 };
-      await run(
-        icacls,
-        [workspace.home, "/deny", `${everyone}:(CI)(NP)(IO)(AD)`],
-        options,
+      await whileDenied([[workspace.home, "(CI)(NP)(IO)(AD)"]], async () =>
+        assert.equal(await install(inputs.newer), 2),
       );
-      try {
-        assert.equal(await install(inputs.newer), 2);
-      } finally {
-        await run(icacls, [workspace.home, "/remove:d", everyone], options);
-      }
       await alone();
     };
     await interrupt();
