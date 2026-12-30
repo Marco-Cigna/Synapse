@@ -547,12 +547,12 @@ guardedTest(
 guardedTest(
   "clicking through replaces the other version in place",
   async () => {
+    const asks = "Already Installed";
     for (const [version, found] of [
       [inputs.newer, "An older version"],
       [inputs.older, "A newer version"],
     ]) {
-      const asks = "Already Installed",
-        pages = await click(version, welcome, asks, place, complete);
+      const pages = await click(version, welcome, asks, place, complete);
       for (const text of [found, "*Replace it (recommended)."])
         assert.ok(pages[1].some((x) => x.startsWith(text)));
       assert.ok(
@@ -560,6 +560,15 @@ guardedTest(
       );
       assert.ok(!has(note) && !has("synapse.old") && has("synapse.json"));
     }
+    // Someone took the program folder away, and Windows still lists it.
+    const moved = `${workspace.home} moved`;
+    await rename(workspace.home, moved);
+    await click(inputs.older, welcome, asks, place, complete);
+    await copyFile(
+      join(moved, "synapse.json"),
+      join(workspace.home, "synapse.json"),
+    );
+    await rm(moved, { recursive: true });
   },
 );
 
